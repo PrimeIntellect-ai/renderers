@@ -16,6 +16,17 @@ from renderers.nemotron3 import Nemotron35Renderer
 MODEL = "nvidia/NVIDIA-Nemotron-3.5-Super-EA-09112026"
 
 
+@pytest.mark.parametrize("schema", [True, False, None, "string"])
+def test_scalar_tool_parameter_matches_template_attribute_checks(schema):
+    declaration = Nemotron35Renderer._format_tool_declaration(
+        {"name": "lookup", "parameters": {"properties": {"value": schema}}}
+    )
+    assert declaration == (
+        "<function>\n<name>lookup</name>\n<parameters>\n<parameter>\n"
+        "<name>value</name>\n</parameter>\n</parameters>\n</function>"
+    )
+
+
 class _Tokenizer:
     name_or_path = MODEL
     unk_token_id = -1

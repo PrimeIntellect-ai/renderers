@@ -78,6 +78,8 @@ def _render_extra_keys(obj: dict[str, Any], handled_keys: set[str]) -> list[str]
     Dicts and lists are JSON-encoded; scalars are string-coerced.
     """
     lines: list[str] = []
+    if not isinstance(obj, dict):
+        return lines
     for key, value in obj.items():
         if key in handled_keys:
             continue
@@ -238,10 +240,13 @@ class Nemotron3Renderer:
             lines.append(f"<description>{description}</description>")
         lines.append("<parameters>")
         params = tool.get("parameters") or {}
-        if isinstance(params, dict) and "properties" in params:
+        if isinstance(params, dict) and isinstance(params.get("properties"), dict):
             for param_name, param_fields in params["properties"].items():
                 lines.append("<parameter>")
                 lines.append(f"<name>{param_name}</name>")
+                # Jinja's attribute checks are false for scalar schema entries.
+                if not isinstance(param_fields, dict):
+                    param_fields = {}
                 if "type" in param_fields:
                     lines.append(f"<type>{param_fields['type']!s}</type>")
                 if "description" in param_fields:

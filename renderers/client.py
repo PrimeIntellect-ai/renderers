@@ -455,6 +455,7 @@ async def generate(
     extra_headers: dict[str, str] | None = None,
     max_prompt_len: int | None = None,
     process_multimodal: bool = True,
+    require_logprobs: bool = True,
 ) -> dict[str, Any]:
     """Tokenize messages, call vLLM /inference/v1/generate, parse the response.
 
@@ -652,6 +653,9 @@ async def generate(
         completion_logprobs, completion_top_ids, completion_top_logprobs = (
             _parse_compact_logprobs(choice, completion_ids, head_size)
         )
+    elif not require_logprobs and choice.get("logprobs") is None:
+        # Token capture from an endpoint that samples without returning logprobs.
+        completion_logprobs = np.zeros(0, dtype=np.float32)
     else:
         completion_logprobs = _parse_completion_logprobs(choice, completion_ids)
         if head_size is not None:

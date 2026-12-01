@@ -322,6 +322,17 @@ class DeepSeekV4Renderer:
         # Task transitions and unterminated assistant continuations can rewrite the prefix.
         return False
 
+    def render_order(self, messages: list[Message]) -> list[int] | None:
+        """See :func:`renderers.render_order`."""
+        return [
+            index
+            for logical in _prepare_messages(messages)
+            for index in (
+                [block.message_index for block in logical.blocks]
+                or [logical.message_index]
+            )
+        ]
+
     _implied_thinking_retention = "tool_cycle"
 
     def __init__(

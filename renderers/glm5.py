@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from itertools import groupby
 from typing import Any
 
 from renderers.base import (
@@ -375,6 +376,21 @@ class GLM5Renderer:
             (i, messages[i].get("content"))
             for i in self._ordered_tool_indices(messages, block_start)
         ]
+
+    def render_order(self, messages: list[Message]) -> list[int] | None:
+        """See :func:`renderers.render_order`."""
+        order: list[int] = []
+        for i, message in enumerate(messages):
+            if message.get("role") != "tool":
+                order.append(i)
+            elif i == 0 or messages[i - 1].get("role") != "tool":
+                results = self._tool_results(messages, i)
+                owners = [j for j, _ in groupby(j for j, _ in results)]
+                # One message's outputs split around another's: no order reproduces it.
+                if len(owners) != len(set(owners)):
+                    return None
+                order.extend(owners)
+        return order
 
     def render_ids(
         self,

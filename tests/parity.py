@@ -190,6 +190,11 @@ MODEL_CATALOG = (
         extra_suites={"tool-arg-types"},
     ),
     _model(
+        "moonshotai/Kimi-Linear-48B-A3B-Instruct",
+        bridge=True,
+        extra_suites={"tool-arg-types"},
+    ),
+    _model(
         "moonshotai/Kimi-K2.5",
         bridge=True,
         excluded={"inline-thinking-history"},
@@ -428,6 +433,7 @@ SCENARIOS = (
         only_renderers={
             "prime-qwen3",
             "kimi-k2",
+            "kimi-linear",
             "nemotron-3",
             "nemotron-3-ultra",
             "nemotron-3.5",

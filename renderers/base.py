@@ -1033,6 +1033,9 @@ MODEL_RENDERER_MAP: dict[str, str] = {
     "moonshotai/Kimi-K2-Instruct": "kimi-k2",
     "moonshotai/Kimi-K2.5": "kimi-k2.5",
     "moonshotai/Kimi-K2.6": "kimi-k2.5",
+    # Kimi Linear: Kimi K2's template without the default system message.
+    "moonshotai/Kimi-Linear-48B-A3B-Instruct": "kimi-linear",
+    "moonshotai/Kimi-Linear-48B-A3B-Base": "kimi-linear",
     # Nemotron 3. Nano / Super share one chat-template variant (``nemotron-3``);
     # the Ultra checkpoints use the Ultra variant (``nemotron-3-ultra``, distinct
     # ``</think>`` glue). Both route to the same Nemotron3Renderer, which selects
@@ -1195,9 +1198,10 @@ def _model_has_vision_config(model_name: str) -> bool:
 
 # Models whose tokenizer requires ``trust_remote_code=True`` AND a pinned
 # revision. Empirical audit (2026-05-07) confirms only the Moonshot
-# Kimi-K2 family ships an ``auto_map.AutoTokenizer`` entry that runs
-# repo-supplied Python on every ``AutoTokenizer.from_pretrained`` call —
-# every other model in ``MODEL_RENDERER_MAP`` loads cleanly without it.
+# Kimi family (K2 and, since, Kimi Linear) ships an
+# ``auto_map.AutoTokenizer`` entry that runs repo-supplied Python on every
+# ``AutoTokenizer.from_pretrained`` call — every other model in
+# ``MODEL_RENDERER_MAP`` loads cleanly without it.
 #
 # Pinning the revision keeps the trust narrow: even with
 # ``trust_remote_code=True``, transformers downloads / executes the
@@ -1208,6 +1212,8 @@ TRUSTED_REVISIONS: dict[str, str] = {
     "moonshotai/Kimi-K2-Instruct": "fd1984e2b7a3350dbf7305fe73a4ede25c14de50",
     "moonshotai/Kimi-K2.5": "4d01dfe0332d63057c186e0b262165819efb6611",
     "moonshotai/Kimi-K2.6": "2755962d07cb42aa2d988a35bcb65cd4a9c2de82",
+    "moonshotai/Kimi-Linear-48B-A3B-Instruct": "e1df551a447157d4658b573f9a695d57658590e9",
+    "moonshotai/Kimi-Linear-48B-A3B-Base": "3b171c17bfc4ee348599b6781a2ca8715c21c8dc",
 }
 
 
@@ -1380,6 +1386,7 @@ def _populate_registry():
     from renderers.inkling2 import Inkling2Renderer
     from renderers.kimi_k2 import KimiK2Renderer
     from renderers.kimi_k25 import KimiK25Renderer
+    from renderers.kimi_linear import KimiLinearRenderer
     from renderers.laguna_s21 import LagunaS21Renderer
     from renderers.laguna_xs2 import (
         LagunaM1Renderer,
@@ -1425,6 +1432,7 @@ def _populate_registry():
             "inkling-2": Inkling2Renderer,
             "kimi-k2": KimiK2Renderer,
             "kimi-k2.5": KimiK25Renderer,
+            "kimi-linear": KimiLinearRenderer,
             "laguna-xs.2": LagunaXS2Renderer,
             "laguna-m.1": LagunaM1Renderer,
             "laguna-xs-2.1": LagunaXS21Renderer,

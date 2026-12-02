@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import copy
 import json
 
 import httpx
@@ -160,6 +161,30 @@ def test_compact_logprobs_require_valid_sampled_evidence(logprob):
     )
     with pytest.raises(MalformedGenerateResponseError, match="Missing compact sampled"):
         _parse_compact_logprobs(choice, [8], None)
+
+
+def test_parse_generate_response_routed_experts_survive_deepcopy():
+    # verifiers deep-copies each response before its response interceptors and stops;
+    # a memoryview in routed_experts made every call fail with "cannot pickle".
+    payload = parse_generate_response(
+        json.dumps(
+            {
+                "choices": [
+                    {
+                        "routed_experts": {
+                            "data": base64.b64encode(b"\x01\x02").decode("ascii"),
+                            "shape": [2, 1, 1],
+                        }
+                    }
+                ]
+            },
+            separators=(",", ":"),
+        ).encode()
+    )
+    assert isinstance(payload["choices"][0]["routed_experts"]["data"], bytes)
+    copied = copy.deepcopy(payload)
+    data = copied["choices"][0]["routed_experts"]["data"]
+    assert base64.b64decode(data) == b"\x01\x02"
 
 
 @pytest.mark.parametrize("separators", [(",", ":"), (", ", ": ")])
@@ -493,8 +518,8 @@ def test_generate_builds_request_body_and_parses_response(
     if extra_args is not None:
         assert extra_args == {"prl_compact_logprobs": False, "custom_arg": 7}
     assert result["routed_experts"]["shape"] == [2, 1, 1]
-    assert isinstance(result["routed_experts"]["data"], memoryview)
-    assert result["routed_experts"]["data"].tobytes() == base64.b64encode(b"\x01\x02")
+    assert isinstance(result["routed_experts"]["data"], bytes)
+    assert result["routed_experts"]["data"] == base64.b64encode(b"\x01\x02")
     assert result["multi_modal_data"] is None
     assert result["request_id"] == "gen-test"
     # Without engine usage, the counts come from the token ids.

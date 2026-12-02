@@ -41,6 +41,7 @@ from renderers.base import (
     is_multimodal,
     merge_chat_template_kwargs,
     reject_assistant_in_extension,
+    render_order,
     template_field_names,
     trim_to_turn_close,
 )
@@ -257,6 +258,7 @@ __all__ = [
     "load_target",
     "merge_chat_template_kwargs",
     "reject_assistant_in_extension",
+    "render_order",
     "template_field_names",
     "trim_to_turn_close",
 ]

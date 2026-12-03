@@ -922,6 +922,27 @@ class MultimodalRenderer(Renderer, Protocol):
 # isinstance check walks every protocol member via ``hasattr`` on each
 # call; per-type caching collapses that to a single dict lookup on the
 # hot path (e.g. per-bridge dispatch).
+def render_order(renderer: object, messages: list[Message]) -> list[int] | None:
+    """Return the message indices in the order ``renderer`` emits their tokens.
+
+    Some templates do not render messages in the order given. GLM-5.3 and
+    DeepSeek-V4, for example, put the tool results after an assistant turn in
+    the order of its tool calls. Rendering ``[messages[i] for i in order]``
+    gives the same tokens as rendering ``messages``, and each message's tokens
+    then follow the previous message's tokens. Callers that attribute token
+    spans to messages in sequence need that order.
+
+    Returns ``None`` when no message order reproduces the render, for example
+    when the template splits one message's tokens around another's. A
+    renderer declares its order with a ``render_order(messages)`` method;
+    renderers without one render messages in the order given.
+    """
+    method = getattr(renderer, "render_order", None)
+    if method is None:
+        return list(range(len(messages)))
+    return method(messages)
+
+
 _IS_MULTIMODAL_BY_TYPE: dict[type, bool] = {}
 
 

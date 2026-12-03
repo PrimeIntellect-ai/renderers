@@ -151,7 +151,14 @@ def parse_generate_response(raw: bytes) -> dict[str, Any]:
                     isinstance(choice.get(field), dict)
                     and choice[field].get("data") == ""
                 ):
-                    choice[field]["data"] = next(pending)
+                    data = next(pending)
+                    # routed_experts is passed through to the caller's response, which
+                    # verifiers deep-copies before its response interceptors and stops;
+                    # a memoryview cannot be deep-copied, so hand over bytes.
+                    # compact_logprobs is decoded into arrays here and keeps the view.
+                    if field == "routed_experts":
+                        data = bytes(data)
+                    choice[field]["data"] = data
     return payload
 
 

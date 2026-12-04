@@ -32,6 +32,8 @@ def test_trusted_revisions_only_kimi_family():
         "moonshotai/Kimi-K2-Instruct",
         "moonshotai/Kimi-K2.5",
         "moonshotai/Kimi-K2.6",
+        "moonshotai/Kimi-Linear-48B-A3B-Instruct",
+        "moonshotai/Kimi-Linear-48B-A3B-Base",
     }
 
 

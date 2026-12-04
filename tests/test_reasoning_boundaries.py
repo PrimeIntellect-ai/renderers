@@ -199,6 +199,7 @@ _TOOL_CALLS = {
     "deepseek-v4": '\n\n<｜DSML｜tool_calls>\n<｜DSML｜invoke name="danger">\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>',
     "kimi-k2": _KIMI_CALL,
     "kimi-k2.5": _KIMI_CALL,
+    "kimi-linear": _KIMI_CALL,
     "gemma4": "<|tool_call>call:danger{}<tool_call|>",
     "inkling": '<|content_invoke_tool_json|>{"name": "danger", "args": {}}<|end_message|>',
 }

@@ -82,6 +82,7 @@ from renderers.configs import (
     Qwen35RendererConfig,
     Qwen36RendererConfig,
     Qwen38RendererConfig,
+    Qwen4RendererConfig,
     RendererConfig,
     config_from_name,
 )
@@ -132,6 +133,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Qwen35Renderer": "renderers.qwen35",
     "Qwen36Renderer": "renderers.qwen36",
     "Qwen38Renderer": "renderers.qwen38",
+    "Qwen4Renderer": "renderers.qwen4",
     "Qwen3Renderer": "renderers.qwen3",
     "Qwen3VLRenderer": "renderers.qwen3_vl",
 }
@@ -236,6 +238,8 @@ __all__ = [
     "Qwen3RendererConfig",
     "Qwen3VLRenderer",
     "Qwen3VLRendererConfig",
+    "Qwen4Renderer",
+    "Qwen4RendererConfig",
     "RenderedConversation",
     "RenderedTokens",
     "RenderedTrainingSample",

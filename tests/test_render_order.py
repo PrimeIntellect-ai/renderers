@@ -30,6 +30,7 @@ SORTING_MODELS = [
     "zai-org/GLM-5.3",
     "zai-org/GLM-5.3-Flash-BF16",
     "deepseek-ai/DeepSeek-V4-Flash-0731",
+    "Qwen/Qwen4-35B-A3B",
 ]
 
 

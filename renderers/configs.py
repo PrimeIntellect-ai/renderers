@@ -721,6 +721,24 @@ class KimiK2RendererConfig(BaseRendererConfig):
     _internal_fields = frozenset({"enable_thinking"})
 
 
+class KimiLinearRendererConfig(BaseRendererConfig):
+    """Kimi Linear renderer config.
+
+    Kimi Linear shares Kimi K2's tokenizer and chat template, except that the
+    template injects no default system message. Like Kimi K2, the template
+    reads no thinking variable, so ``enable_thinking`` is renderer-internal.
+    """
+
+    name: Literal["kimi-linear"] = "kimi-linear"
+    _template_fields = frozenset()
+
+    enable_thinking: bool = True
+    """No-op for Kimi Linear (template doesn't gate on it). Stored for
+    introspection / cross-renderer uniformity."""
+
+    _internal_fields = frozenset({"enable_thinking"})
+
+
 class KimiK25RendererConfig(BaseRendererConfig):
     """Kimi K2.5 renderer config."""
 
@@ -1140,6 +1158,7 @@ RendererConfig = Annotated[
         InklingRendererConfig,
         KimiK2RendererConfig,
         KimiK25RendererConfig,
+        KimiLinearRendererConfig,
         LagunaXS2RendererConfig,
         LagunaM1RendererConfig,
         LagunaXS21RendererConfig,
@@ -1193,6 +1212,7 @@ _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
     "inkling-2": Inkling2RendererConfig,
     "kimi-k2": KimiK2RendererConfig,
     "kimi-k2.5": KimiK25RendererConfig,
+    "kimi-linear": KimiLinearRendererConfig,
     "laguna-xs.2": LagunaXS2RendererConfig,
     "laguna-m.1": LagunaM1RendererConfig,
     "laguna-xs-2.1": LagunaXS21RendererConfig,
@@ -1253,6 +1273,7 @@ __all__ = [
     "InklingRendererConfig",
     "KimiK25RendererConfig",
     "KimiK2RendererConfig",
+    "KimiLinearRendererConfig",
     "LagunaM1RendererConfig",
     "LagunaS21RendererConfig",
     "LagunaXS2RendererConfig",

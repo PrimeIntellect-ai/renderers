@@ -40,6 +40,7 @@ product in `tests/test_parity.py`.
 | Muse Glimmer | `MuseGlimmerRendererConfig` | `reasoning_strength`, `knowledge_cutoff`, `current_date` | - |
 | Hy3 | `Hy3RendererConfig` | `reasoning_effort`, `preserved_thinking`, `is_training`, `raw_last_assistant`, `fallback_strategy` | - |
 | Kimi K2 | `KimiK2RendererConfig` | - | `enable_thinking` |
+| Kimi Linear | `KimiLinearRendererConfig` | - | `enable_thinking` |
 | Kimi K2.5 / 2.6 | `KimiK25RendererConfig` | `thinking` | `image_cache_max` |
 | Inkling / Inkling-Small | `InklingRendererConfig` | `reasoning_effort` | `image_cache_max`, `audio_cache_max` |
 | Inkling 2 Small / Mini | `Inkling2RendererConfig` | `reasoning_effort` | `tool_parser`, `reasoning_parser` |
@@ -153,7 +154,7 @@ the knobs its template actually exposes:
 | DeepSeek R1 | `template` |
 | DeepSeek V4 Flash 0731 | `enable_thinking=False` or `drop_thinking=False -> all`, else `tool_cycle` |
 | MiniMax M2 | `tool_cycle` |
-| DeepSeek V3, Qwen3-VL, Kimi K2, Laguna XS.2 / M.1 / XS-2.1 / S-2.1, Llama 3, Inkling, Inkling 2 | `all` |
+| DeepSeek V3, Qwen3-VL, Kimi K2, Kimi Linear, Laguna XS.2 / M.1 / XS-2.1 / S-2.1, Llama 3, Inkling, Inkling 2 | `all` |
 | PrimeIntellect Qwen3 | `all` |
 
 Config construction raises when an explicit template knob directly contradicts

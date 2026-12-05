@@ -31,7 +31,7 @@ from renderers.base import (
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
 )
-from renderers.configs import KimiK2RendererConfig
+from renderers.configs import KimiK2RendererConfig, KimiLinearRendererConfig
 from renderers.parsing import parse_kimi_k2
 
 _DEFAULT_SYSTEM = "You are Kimi, an AI assistant created by Moonshot AI."
@@ -55,7 +55,7 @@ class KimiK2Renderer:
     def __init__(
         self,
         tokenizer: Tokenizer,
-        config: KimiK2RendererConfig | None = None,
+        config: KimiK2RendererConfig | KimiLinearRendererConfig | None = None,
     ):
         self._tokenizer = tokenizer
         self.config = config or KimiK2RendererConfig()

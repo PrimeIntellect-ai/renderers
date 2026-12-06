@@ -23,15 +23,17 @@ from tests.model_assets import load_test_tokenizer
 # ---------------------------------------------------------------------------
 
 
-def test_trusted_revisions_only_kimi_family():
-    """Only the Moonshot Kimi-K2 family is allowed to run repo-supplied
-    Python at ``from_pretrained`` time. Adding a new entry here means
-    the renderers package is opting into arbitrary-code execution for
-    that model — should require deliberate review."""
+def test_trusted_revisions_only_reviewed_families():
+    """Only reviewed custom-tokenizer models (Moonshot Kimi-K2 and Qwen4) are
+    allowed to run repo-supplied Python at ``from_pretrained`` time. Adding a
+    new entry here means the renderers package is opting into arbitrary-code
+    execution for that model — should require deliberate review."""
     assert set(TRUSTED_REVISIONS) == {
         "moonshotai/Kimi-K2-Instruct",
         "moonshotai/Kimi-K2.5",
         "moonshotai/Kimi-K2.6",
+        "Qwen/Qwen4-35B-A3B",
+        "Qwen/Qwen4-35B-A3B-FP8",
     }
 
 
@@ -63,6 +65,34 @@ def test_unlisted_model_loads_without_remote_code(mock_from_pretrained, revision
     if revision is not None:
         expected["revision"] = revision
     assert kwargs == expected
+
+
+@pytest.mark.parametrize(
+    "model", ["moonshotai/Kimi-K2.5", "Qwen/Qwen4-35B-A3B", "Qwen/Qwen4-35B-A3B-FP8"]
+)
+@pytest.mark.parametrize("override", ["none", "match", "mismatch"])
+@patch("transformers.AutoTokenizer.from_pretrained")
+def test_trusted_models_load_with_pinned_revision(
+    mock_from_pretrained, model, override
+):
+    """Reviewed remote-code models load with trust_remote_code=True and their
+    pinned sha from TRUSTED_REVISIONS — never a branch name or mismatched sha."""
+    pinned = TRUSTED_REVISIONS[model]
+    revision = (
+        None if override == "none" else (pinned if override == "match" else "a" * 40)
+    )
+    if override == "mismatch":
+        with pytest.raises(ValueError, match="reviewed remote-code revision"):
+            load_tokenizer(model, revision=revision)
+        mock_from_pretrained.assert_not_called()
+        return
+    load_tokenizer(model, revision=revision)
+    args, kwargs = mock_from_pretrained.call_args
+    assert args == (model,)
+    assert kwargs == {
+        "trust_remote_code": True,
+        "revision": pinned,
+    }
 
 
 @pytest.mark.parametrize(

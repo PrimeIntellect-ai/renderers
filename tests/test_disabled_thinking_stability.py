@@ -45,6 +45,7 @@ _MODELS = [
 
 _EMPTY_WRAPPERS = {
     "google/gemma-4-26B-A4B-it": "<|channel>thought\n<channel|>",
+    "Qwen/Qwen4-35B-A3B": "<think></think>",
 }
 
 

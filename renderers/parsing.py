@@ -17,6 +17,7 @@ failure) — see ``ToolCallParseStatus`` docstring for the rationale.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from renderers.base import (
@@ -449,6 +450,156 @@ def _parse_xml_tool_calls(
             ):
                 arg_name = pm.group(1)
                 arg_value = pm.group(2).strip()
+                value, used_fallback = _coerce_arg_value(
+                    arg_value, params.get(arg_name)
+                )
+                arguments[arg_name] = value
+                any_json_fallback = any_json_fallback or used_fallback
+            tool_calls.append(
+                ParsedToolCall(
+                    raw=block_text,
+                    name=name,
+                    arguments=arguments,
+                    token_span=span,
+                    status=(
+                        ToolCallParseStatus.INVALID_JSON
+                        if any_json_fallback
+                        else ToolCallParseStatus.OK
+                    ),
+                )
+            )
+            i = end + 1
+        else:
+            i += 1
+    return tool_calls
+
+
+# ── Qwen4: token-ID <think>/<tool_call> + strict <function>/<parameter> XML ──
+
+
+_QWEN4_TOOLCALL_INNER_RE = re.compile(
+    r"\r?\n<function=(?P<name>.*?)>\r?\n(?P<body>.*?)</function>\r?\n",
+    re.DOTALL,
+)
+_QWEN4_PARAMETER_RE = re.compile(
+    r"(?:^|\r?\n)<parameter=(?P<key>.*?)>\r?\n(?P<value>.*?)\r?\n</parameter>",
+    re.DOTALL,
+)
+
+
+def parse_qwen4(
+    tokenizer,
+    token_ids: list[int],
+    *,
+    stop_ids: set[int],
+    think_id: int,
+    think_end_id: int,
+    tool_call_id: int,
+    tool_call_end_id: int,
+    tools: list[ToolSpec] | None = None,
+    prefilled_thinking: bool = False,
+) -> ParsedResponse:
+    """Parse Qwen4 completion tokens using control-token IDs.
+
+    Boundaries for ``<think>``/``</think>`` and ``<tool_call>``/``</tool_call>``
+    are matched strictly by control token ID. Unlike Qwen3, bare ``<function=``
+    text outside a ``<tool_call>`` control token stays normal content.
+    """
+    ids = _strip_stop_tokens(token_ids, stop_ids)
+    boundary = scan_reasoning(
+        tokenizer,
+        ids,
+        prefilled=bool(prefilled_thinking),
+        open_id=think_id,
+        close_id=think_end_id,
+        tool_start_id=tool_call_id,
+        tool_start_closes_reasoning=True,
+    )
+    if boundary.is_open:
+        return ParsedResponse(
+            content="", reasoning_content=boundary.text, reasoning_complete=False
+        )
+
+    reasoning = None
+    parse_offset = 0
+    think_end = _find(ids, think_end_id)
+    if boundary.closed_by_tool:
+        reasoning = boundary.text.strip()
+        parse_offset = _find(ids, tool_call_id)
+    elif boundary.text is not None and think_end != -1:
+        reasoning = boundary.text.strip()
+        parse_offset = think_end + 1
+    ids = ids[parse_offset:]
+
+    tc_start = _find(ids, tool_call_id)
+    tool_calls: list[ParsedToolCall] = []
+    if tc_start != -1:
+        content_text = _decode(tokenizer, ids[:tc_start]).strip()
+        tool_calls = _parse_qwen4_tool_calls(
+            tokenizer,
+            ids[tc_start:],
+            tool_call_id,
+            tool_call_end_id,
+            section_offset=parse_offset + tc_start,
+            param_index=_build_param_type_index(tools),
+        )
+    else:
+        content_text = _decode(tokenizer, ids).strip()
+
+    return ParsedResponse(
+        content=content_text,
+        reasoning_content=reasoning,
+        tool_calls=tool_calls,
+    )
+
+
+def _parse_qwen4_tool_calls(
+    tokenizer,
+    ids: list[int],
+    tc_id: int,
+    tc_end_id: int,
+    *,
+    section_offset: int,
+    param_index: dict[str, dict[str, dict[str, Any]]],
+) -> list[ParsedToolCall]:
+    """Parse Qwen4 XML tool calls strictly inside ``<tool_call>`` token spans."""
+    tool_calls: list[ParsedToolCall] = []
+    i = 0
+    while i < len(ids):
+        if ids[i] == tc_id:
+            end = _find(ids, tc_end_id, i + 1)
+            if end == -1:
+                raw = _decode(tokenizer, ids[i + 1 :])
+                tool_calls.append(
+                    ParsedToolCall(
+                        raw=raw,
+                        token_span=(section_offset + i, section_offset + len(ids)),
+                        status=ToolCallParseStatus.UNCLOSED_BLOCK,
+                    )
+                )
+                break
+            block_text = _decode(tokenizer, ids[i + 1 : end])
+            span = (section_offset + i, section_offset + end + 1)
+            match = _QWEN4_TOOLCALL_INNER_RE.fullmatch(block_text)
+            if match is None:
+                tool_calls.append(
+                    ParsedToolCall(
+                        raw=block_text,
+                        token_span=span,
+                        status=ToolCallParseStatus.MALFORMED_STRUCTURE,
+                    )
+                )
+                i = end + 1
+                continue
+
+            name = match.group("name")
+            body = match.group("body")
+            params = param_index.get(name, {})
+            arguments: dict[str, Any] = {}
+            any_json_fallback = False
+            for pm in _QWEN4_PARAMETER_RE.finditer(body):
+                arg_name = pm.group("key")
+                arg_value = pm.group("value")
                 value, used_fallback = _coerce_arg_value(
                     arg_value, params.get(arg_name)
                 )

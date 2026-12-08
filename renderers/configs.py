@@ -317,6 +317,88 @@ class Qwen38RendererConfig(BaseRendererConfig):
         return self
 
 
+_QWEN4_THINKING_MAPPING: dict[
+    tuple[bool | None, Literal["xhigh", "high", "low", "off"] | None],
+    Literal["xhigh", "high", "low", "off"] | None,
+] = {
+    (None, None): "high",
+    (None, "off"): "off",
+    (None, "low"): "low",
+    (None, "high"): "high",
+    (None, "xhigh"): "xhigh",
+    (False, None): "off",
+    (False, "off"): "off",
+    (False, "low"): None,
+    (False, "high"): None,
+    (False, "xhigh"): None,
+    (True, None): "high",
+    (True, "off"): None,
+    (True, "low"): "low",
+    (True, "high"): "high",
+    (True, "xhigh"): "xhigh",
+}
+
+
+class Qwen4RendererConfig(BaseRendererConfig):
+    """Qwen4 renderer config.
+
+    Mirrors ``Qwen4ChatEncoder``'s public controls: ``enable_thinking``,
+    ``reasoning_effort`` (``xhigh`` / ``high`` [default] / ``low`` / ``off``),
+    and ``preserve_thinking`` (default ``True``).
+    """
+
+    name: Literal["qwen4"] = "qwen4"
+    _template_fields = frozenset(
+        {
+            "enable_thinking",
+            "reasoning_effort",
+            "preserve_thinking",
+        }
+    )
+
+    enable_thinking: bool | None = None
+    """Optional boolean thinking toggle. ``False`` maps to ``reasoning_effort="off"``;
+    ``True`` or ``None`` default to ``"high"`` when ``reasoning_effort`` is unset."""
+
+    reasoning_effort: Literal["xhigh", "high", "low", "off"] | None = None
+    """Reasoning depth injected into the leading system turn. Defaults to
+    ``"high"`` when neither ``enable_thinking`` nor ``reasoning_effort`` is set."""
+
+    preserve_thinking: bool = True
+    """Keep historical ``<think>`` blocks before the last user turn. Mirrors
+    Qwen4's default."""
+
+    image_cache_max: int = 256
+    """FIFO bound on the per-renderer image processor cache. Renderer-
+    internal — not a chat-template kwarg."""
+
+    _internal_fields = frozenset({"image_cache_max"})
+
+    @property
+    def effective_reasoning_effort(self) -> Literal["xhigh", "high", "low", "off"]:
+        effort = _QWEN4_THINKING_MAPPING[(self.enable_thinking, self.reasoning_effort)]
+        assert effort is not None
+        return effort
+
+    @model_validator(mode="after")
+    def _check_thinking_settings(self) -> Self:
+        _reject_thinking_retention_conflict(
+            self,
+            "preserve_thinking",
+            true_implies="all",
+            false_implies="tool_cycle",
+        )
+        if (
+            _QWEN4_THINKING_MAPPING.get((self.enable_thinking, self.reasoning_effort))
+            is None
+        ):
+            raise ValueError(
+                f"conflict thinking settings: enable_thinking={self.enable_thinking!r} "
+                f"reasoning_effort={self.reasoning_effort!r}"
+            )
+        return self
+
+
 class Qwen3VLRendererConfig(BaseRendererConfig):
     """Qwen3-VL renderer config."""
 
@@ -1126,6 +1208,7 @@ RendererConfig = Annotated[
         Qwen35RendererConfig,
         Qwen36RendererConfig,
         Qwen38RendererConfig,
+        Qwen4RendererConfig,
         Qwen3VLRendererConfig,
         Gemma4RendererConfig,
         GLM5RendererConfig,
@@ -1179,6 +1262,7 @@ _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
     "qwen3.5": Qwen35RendererConfig,
     "qwen3.6": Qwen36RendererConfig,
     "qwen3.8": Qwen38RendererConfig,
+    "qwen4": Qwen4RendererConfig,
     "qwen3-vl": Qwen3VLRendererConfig,
     "gemma4": Gemma4RendererConfig,
     "glm-5": GLM5RendererConfig,
@@ -1269,6 +1353,7 @@ __all__ = [
     "Qwen38RendererConfig",
     "Qwen3RendererConfig",
     "Qwen3VLRendererConfig",
+    "Qwen4RendererConfig",
     "RendererConfig",
     "ResolvedThinkingRetention",
     "ThinkingRetention",

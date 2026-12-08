@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from renderers.base import load_tokenizer
+from renderers.base import _filter_optional_remote_imports, load_tokenizer
 
 MODEL_REVISIONS = {
     "MiniMaxAI/MiniMax-M2.5": "2515a3ea0afec1dd22d0c7794b3a91557804d195",
@@ -25,6 +25,8 @@ MODEL_REVISIONS = {
     "Qwen/Qwen3.6-35B-A3B": "995ad96eacd98c81ed38be0c5b274b04031597b0",
     "Qwen/Qwen3.8-27B": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
     "Qwen/Qwen3.8-Flash-Next": "de4b8e4d43b917e7706784d8bb445c9af86a3540",
+    "Qwen/Qwen4-35B-A3B": "849378c8db0d4537b7c6731738147378729d8920",
+    "Qwen/Qwen4-35B-A3B-FP8": "4d35041fcd017a5608bd83bb65388757919d029c",
     "THUDM/GLM-4.5-Air": "a24ceef6ce4f3536971efe9b778bdaa1bab18daa",
     "deepseek-ai/DeepSeek-R1": "56d4cbbb4d29f4355bab4b9a39ccb717a14ad5ad",
     "deepseek-ai/DeepSeek-V3": "e815299b0bcbac849fa540c768ef21845365c9eb",
@@ -85,13 +87,22 @@ def load_test_tokenizer(model: str):
 def load_test_processor(model: str):
     from transformers import AutoProcessor
 
+    trust = model in {
+        "moonshotai/Kimi-K2.5",
+        "moonshotai/Kimi-K2.6",
+        "nvidia/NVIDIA-Nemotron-3.5-Super-EA-09112026",
+        "Qwen/Qwen4-35B-A3B",
+        "Qwen/Qwen4-35B-A3B-FP8",
+    }
+    if trust:
+        with _filter_optional_remote_imports():
+            return AutoProcessor.from_pretrained(
+                model,
+                revision=model_revision(model),
+                trust_remote_code=True,
+            )
     return AutoProcessor.from_pretrained(
         model,
         revision=model_revision(model),
-        trust_remote_code=model
-        in {
-            "moonshotai/Kimi-K2.5",
-            "moonshotai/Kimi-K2.6",
-            "nvidia/NVIDIA-Nemotron-3.5-Super-EA-09112026",
-        },
+        trust_remote_code=False,
     )

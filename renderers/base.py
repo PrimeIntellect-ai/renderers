@@ -1,5 +1,7 @@
 import logging
+import threading
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import (
@@ -1014,6 +1016,9 @@ MODEL_RENDERER_MAP: dict[str, str] = {
     # Qwen3.8.
     "Qwen/Qwen3.8-27B": "qwen3.8",
     "Qwen/Qwen3.8-Flash-Next": "qwen3.8",
+    # Qwen4.
+    "Qwen/Qwen4-35B-A3B": "qwen4",
+    "Qwen/Qwen4-35B-A3B-FP8": "qwen4",
     # Qwen3-VL.
     "Qwen/Qwen3-VL-4B-Instruct": "qwen3-vl",
     "Qwen/Qwen3-VL-8B-Instruct": "qwen3-vl",
@@ -1137,6 +1142,9 @@ MULTIMODAL_MODELS: dict[str, set[str]] = {
     # Qwen3.8 adds reasoning-effort control and preserves thinking by default.
     "Qwen/Qwen3.8-27B": {"image"},
     "Qwen/Qwen3.8-Flash-Next": {"image"},
+    # Qwen4 ships Qwen4VLProcessor / Qwen2VLImageProcessorFast.
+    "Qwen/Qwen4-35B-A3B": {"image"},
+    "Qwen/Qwen4-35B-A3B-FP8": {"image"},
     # Kimi K2.5 / K2.6 are unified VLMs (HF tag ``image-text-to-text``)
     # with custom processor (``KimiK25Processor`` + ``KimiK25VisionProcessor``).
     # Vision wrap is different from Qwen-VL:
@@ -1229,6 +1237,8 @@ TRUSTED_REVISIONS: dict[str, str] = {
     "moonshotai/Kimi-K2-Instruct": "fd1984e2b7a3350dbf7305fe73a4ede25c14de50",
     "moonshotai/Kimi-K2.5": "4d01dfe0332d63057c186e0b262165819efb6611",
     "moonshotai/Kimi-K2.6": "2755962d07cb42aa2d988a35bcb65cd4a9c2de82",
+    "Qwen/Qwen4-35B-A3B": "849378c8db0d4537b7c6731738147378729d8920",
+    "Qwen/Qwen4-35B-A3B-FP8": "4d35041fcd017a5608bd83bb65388757919d029c",
 }
 
 
@@ -1310,19 +1320,76 @@ def _load_fast_tokenizer_directly(
         return None
 
 
+_DYNAMIC_IMPORT_LOCK = threading.Lock()
+# Optional imports referenced only inside SGLang/runtime hooks (e.g.
+# ``Qwen4Tokenizer.init_xgrammar``) that ``transformers.dynamic_module_utils``
+# statically flags via AST inspection even though tokenization never calls them.
+_OPTIONAL_REMOTE_TOKENIZER_IMPORTS = frozenset({"xgrammar"})
+
+
+@contextmanager
+def _filter_optional_remote_imports():
+    """Filter optional runtime-only imports (e.g. ``xgrammar``) during HF dynamic module loading."""
+    import transformers.dynamic_module_utils as dmu
+
+    with _DYNAMIC_IMPORT_LOCK:
+        orig_get_imports = dmu.get_imports
+
+        def _filtered_get_imports(filename: Any) -> list[str]:
+            return [
+                mod
+                for mod in orig_get_imports(filename)
+                if mod not in _OPTIONAL_REMOTE_TOKENIZER_IMPORTS
+            ]
+
+        dmu.get_imports = _filtered_get_imports
+        try:
+            yield
+        finally:
+            dmu.get_imports = orig_get_imports
+
+
+def _load_remote_tokenizer_fallback(
+    model_name_or_path: str, kwargs: dict[str, Any]
+) -> Any:
+    """Retry a trusted remote-code tokenizer load without model AutoConfig
+    resolution or optional runtime-only hook imports like ``xgrammar``."""
+    from transformers import AutoTokenizer, PreTrainedConfig
+
+    retry_kwargs = dict(kwargs)
+    if "config" not in retry_kwargs:
+        try:
+            retry_kwargs["config"] = PreTrainedConfig.from_pretrained(
+                model_name_or_path,
+                revision=kwargs.get("revision"),
+            )
+        except Exception:
+            pass
+
+    with _filter_optional_remote_imports():
+        return AutoTokenizer.from_pretrained(model_name_or_path, **retry_kwargs)
+
+
 def _load_tokenizer_via_auto(model_name_or_path: str, **kwargs) -> Any:
-    """``AutoTokenizer.from_pretrained`` with a config-free fallback.
+    """``AutoTokenizer.from_pretrained`` with config-free and remote fallbacks.
 
     renderers needs the tokenizer, not the model. If ``AutoTokenizer`` fails
     while building the model config it loads to resolve the tokenizer class,
-    retry by loading the repo's self-contained ``tokenizer.json`` directly. The
-    original error is re-raised if the repo has no such tokenizer.
+    retry by loading the repo's self-contained ``tokenizer.json`` directly (or
+    with a generic ``PreTrainedConfig`` and optional-import filter for reviewed
+    ``trust_remote_code=True`` tokenizers such as Qwen4). The original error is
+    re-raised if all fallbacks fail.
     """
     from transformers import AutoTokenizer
 
     try:
         return AutoTokenizer.from_pretrained(model_name_or_path, **kwargs)
     except Exception as exc:
+        if kwargs.get("trust_remote_code"):
+            try:
+                return _load_remote_tokenizer_fallback(model_name_or_path, kwargs)
+            except Exception:
+                pass
         tok = _load_fast_tokenizer_directly(
             model_name_or_path, revision=kwargs.get("revision")
         )
@@ -1422,6 +1489,7 @@ def _populate_registry():
     from renderers.qwen35 import Qwen35Renderer
     from renderers.qwen36 import Qwen36Renderer
     from renderers.qwen38 import Qwen38Renderer
+    from renderers.qwen4 import Qwen4Renderer
 
     RENDERER_REGISTRY.update(
         {
@@ -1433,6 +1501,7 @@ def _populate_registry():
             "qwen3.5": Qwen35Renderer,
             "qwen3.6": Qwen36Renderer,
             "qwen3.8": Qwen38Renderer,
+            "qwen4": Qwen4Renderer,
             "glm-5": GLM5Renderer,
             "glm-5.1": GLM51Renderer,
             "glm-5.3": GLM53Renderer,

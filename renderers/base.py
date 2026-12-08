@@ -1,6 +1,7 @@
 import logging
 import threading
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import (
@@ -1326,23 +1327,10 @@ _DYNAMIC_IMPORT_LOCK = threading.Lock()
 _OPTIONAL_REMOTE_TOKENIZER_IMPORTS = frozenset({"xgrammar"})
 
 
-def _load_remote_tokenizer_fallback(
-    model_name_or_path: str, kwargs: dict[str, Any]
-) -> Any:
-    """Retry a trusted remote-code tokenizer load without model AutoConfig
-    resolution or optional runtime-only hook imports like ``xgrammar``."""
+@contextmanager
+def _filter_optional_remote_imports():
+    """Filter optional runtime-only imports (e.g. ``xgrammar``) during HF dynamic module loading."""
     import transformers.dynamic_module_utils as dmu
-    from transformers import AutoTokenizer, PreTrainedConfig
-
-    retry_kwargs = dict(kwargs)
-    if "config" not in retry_kwargs:
-        try:
-            retry_kwargs["config"] = PreTrainedConfig.from_pretrained(
-                model_name_or_path,
-                revision=kwargs.get("revision"),
-            )
-        except Exception:
-            pass
 
     with _DYNAMIC_IMPORT_LOCK:
         orig_get_imports = dmu.get_imports
@@ -1356,9 +1344,30 @@ def _load_remote_tokenizer_fallback(
 
         dmu.get_imports = _filtered_get_imports
         try:
-            return AutoTokenizer.from_pretrained(model_name_or_path, **retry_kwargs)
+            yield
         finally:
             dmu.get_imports = orig_get_imports
+
+
+def _load_remote_tokenizer_fallback(
+    model_name_or_path: str, kwargs: dict[str, Any]
+) -> Any:
+    """Retry a trusted remote-code tokenizer load without model AutoConfig
+    resolution or optional runtime-only hook imports like ``xgrammar``."""
+    from transformers import AutoTokenizer, PreTrainedConfig
+
+    retry_kwargs = dict(kwargs)
+    if "config" not in retry_kwargs:
+        try:
+            retry_kwargs["config"] = PreTrainedConfig.from_pretrained(
+                model_name_or_path,
+                revision=kwargs.get("revision"),
+            )
+        except Exception:
+            pass
+
+    with _filter_optional_remote_imports():
+        return AutoTokenizer.from_pretrained(model_name_or_path, **retry_kwargs)
 
 
 def _load_tokenizer_via_auto(model_name_or_path: str, **kwargs) -> Any:

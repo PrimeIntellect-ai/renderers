@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from renderers.base import load_tokenizer
+from renderers.base import _filter_optional_remote_imports, load_tokenizer
 
 MODEL_REVISIONS = {
     "MiniMaxAI/MiniMax-M2.5": "2515a3ea0afec1dd22d0c7794b3a91557804d195",
@@ -87,15 +87,22 @@ def load_test_tokenizer(model: str):
 def load_test_processor(model: str):
     from transformers import AutoProcessor
 
+    trust = model in {
+        "moonshotai/Kimi-K2.5",
+        "moonshotai/Kimi-K2.6",
+        "nvidia/NVIDIA-Nemotron-3.5-Super-EA-09112026",
+        "Qwen/Qwen4-35B-A3B",
+        "Qwen/Qwen4-35B-A3B-FP8",
+    }
+    if trust:
+        with _filter_optional_remote_imports():
+            return AutoProcessor.from_pretrained(
+                model,
+                revision=model_revision(model),
+                trust_remote_code=True,
+            )
     return AutoProcessor.from_pretrained(
         model,
         revision=model_revision(model),
-        trust_remote_code=model
-        in {
-            "moonshotai/Kimi-K2.5",
-            "moonshotai/Kimi-K2.6",
-            "nvidia/NVIDIA-Nemotron-3.5-Super-EA-09112026",
-            "Qwen/Qwen4-35B-A3B",
-            "Qwen/Qwen4-35B-A3B-FP8",
-        },
+        trust_remote_code=False,
     )

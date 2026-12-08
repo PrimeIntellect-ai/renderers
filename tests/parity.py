@@ -130,6 +130,11 @@ MODEL_CATALOG = (
         extra_suites={"disabled-thinking"},
     ),
     _model(
+        "Qwen/Qwen4-35B-A3B",
+        bridge=True,
+        extra_suites={"disabled-thinking"},
+    ),
+    _model(
         "Qwen/Qwen3-VL-4B-Instruct",
         bridge=False,
         excluded={"tool-call-none"},
@@ -731,6 +736,7 @@ KWARG_VALUES: Mapping[str, tuple[Any, ...]] = {
     "thinking": (True, False),
     "reasoning_effort": (
         "no_think",
+        "off",
         "low",
         "medium",
         "high",
@@ -741,6 +747,7 @@ KWARG_VALUES: Mapping[str, tuple[Any, ...]] = {
         0.0,
         0.37,
         0.99,
+        None,
     ),
     "preserved_thinking": (True, False, None),
     "is_training": (True, False),

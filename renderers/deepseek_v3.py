@@ -6,8 +6,8 @@ rendered as ▁ (U+2581), e.g. <｜begin▁of▁sentence｜>.
 Format:
     <｜begin▁of▁sentence｜>{system}<｜User｜>{user}<｜Assistant｜>{assistant}<｜end▁of▁sentence｜>
 
-Thinking uses plain text tags <think>...</think> (NOT special tokens).
-When enable_thinking=True the generation prompt prefills <think>\\n to trigger reasoning.
+The R1 variant prefills <think>\\n when opening a new assistant turn.
+After tool outputs, both templates continue the current turn directly.
 """
 
 from __future__ import annotations
@@ -118,6 +118,15 @@ class DeepSeekV3Renderer:
         if not text:
             return []
         return self._tokenizer.encode(text, add_special_tokens=False)
+
+    def _emit_generation_prompt(self, last_role: str, emit_special, emit_text) -> None:
+        # Tool output flows directly into the answer. R1's <think> prefill
+        # belongs to the assistant opener, not to this continuation.
+        if last_role == "tool":
+            return
+        emit_special(self._assistant_token, -1, is_sampled=False, is_content=False)
+        if self._GEN_THINK_PREFILL:
+            emit_text(self._GEN_THINK_PREFILL, -1, is_sampled=False, is_content=False)
 
     # ------------------------------------------------------------------
     # Public API
@@ -252,16 +261,7 @@ class DeepSeekV3Renderer:
 
         # ── 4. Generation prompt ──────────────────────────────────────
         if add_generation_prompt:
-            # Don't add <｜Assistant｜> after tool outputs — content flows directly.
-            last_role = messages[-1]["role"] if messages else None
-            if last_role != "tool":
-                emit_special(
-                    self._assistant_token, -1, is_sampled=False, is_content=False
-                )
-            if self._GEN_THINK_PREFILL:
-                emit_text(
-                    self._GEN_THINK_PREFILL, -1, is_sampled=False, is_content=False
-                )
+            self._emit_generation_prompt(messages[-1]["role"], emit_special, emit_text)
 
         return RenderedTokens(
             token_ids=tokens,
@@ -426,14 +426,7 @@ class DeepSeekV3Renderer:
             else:
                 return None
 
-        # Generation prompt — skip ``<｜Assistant｜>`` when the prior new
-        # message was a tool response (matches render()'s behaviour: tool
-        # output flows directly into assistant content).
-        last_role = new_messages[-1].get("role") if new_messages else None
-        if last_role != "tool":
-            emit_special(self._assistant_token, -1)
-        if self._GEN_THINK_PREFILL:
-            emit_text(self._GEN_THINK_PREFILL, -1)
+        self._emit_generation_prompt(new_messages[-1]["role"], emit_special, emit_text)
 
         total_len = len(previous_ids) + len(ext)
         return RenderedTokens(

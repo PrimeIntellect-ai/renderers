@@ -391,7 +391,9 @@ class DeepSeekV3ToolParser:
             block_text = _decode(self._tokenizer, section_ids[i + 1 : end])
             span = (inner_offset + i, inner_offset + end + (0 if unclosed else 1))
             # Format: "function<｜tool▁sep｜>{name}\n```json\n{args}\n```"
-            name_match = re.search(r"^\s*\w+.*?([A-Za-z0-9_]+)\s*\n", block_text)
+            # The name is the whole line after the separator (as in
+            # ``parse_deepseek_v3``), so ``-``/``.`` in names survive.
+            name_match = re.search(r"<｜tool▁sep｜>[ \t]*([^\n]*?)[ \t]*\n", block_text)
             name = name_match.group(1) if name_match else ""
             args: dict | str = {}
             invalid_json = False

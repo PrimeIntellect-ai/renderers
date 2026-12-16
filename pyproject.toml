@@ -42,18 +42,14 @@ dependencies = [
 # constructed with a compatible BYO tokenizer and do not import this
 # dependency. Character offsets are optional.
 transformers = [
-    # Keep this floor compatible with prime-rl's transformers pin. Inkling's
-    # tokenizer and text-only renderer work on older releases; image/audio
-    # processing fails lazily with an upgrade message when InklingProcessor is
-    # unavailable (native support starts in transformers 5.14).
-    "transformers>=4.50.0",
+    "transformers>=5.22.2",
 ]
 
 # Image/audio renderers also need Pillow to resolve media inputs. Keep this as
 # a separate convenience extra so tokenizer-only users do not pull it in.
 multimodal = [
     "pillow>=13.0.0",
-    "transformers>=4.50.0",
+    "transformers>=5.22.2",
 ]
 
 [tool.hatch.version]
@@ -105,7 +101,7 @@ dev = [
     "torchvision>=0.26.0",
     "ty>=0.0.1a29,<0.0.22",
     # Optional for consumers, but required by tokenizer/parity/VLM tests.
-    "transformers>=4.50.0",
+    "transformers>=5.22.2",
 ]
 
 [tool.uv]

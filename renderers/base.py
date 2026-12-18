@@ -1055,6 +1055,9 @@ MODEL_RENDERER_MAP: dict[str, str] = {
     # DeepSeek V4 Flash 0731 uses the repository's Python DSML encoder (the
     # tokenizer intentionally ships no Jinja chat_template).
     "deepseek-ai/DeepSeek-V4-Flash-0731": "deepseek-v4",
+    # INTELLECT-4 ships no chat template: its tokenizer only adds the format's
+    # tags as special tokens.
+    "PrimeIntellect/INTELLECT-4": "intellect-4",
     # Kimi K2 (K2.5 and K2.6 share the K2.5 template, distinct from K2).
     "moonshotai/Kimi-K2-Instruct": "kimi-k2",
     "moonshotai/Kimi-K2.5": "kimi-k2.5",
@@ -1467,6 +1470,7 @@ def _populate_registry():
     from renderers.hy3 import Hy3Renderer
     from renderers.inkling import InklingRenderer
     from renderers.inkling2 import Inkling2Renderer
+    from renderers.intellect4 import Intellect4Renderer
     from renderers.kimi_k2 import KimiK2Renderer
     from renderers.kimi_k25 import KimiK25Renderer
     from renderers.laguna_s21 import LagunaS21Renderer
@@ -1513,6 +1517,7 @@ def _populate_registry():
             "deepseek-v4": DeepSeekV4Renderer,
             "deepseek-v4.1": DeepSeekV41Renderer,
             "hy3": Hy3Renderer,
+            "intellect-4": Intellect4Renderer,
             "inkling": InklingRenderer,
             "inkling-2": Inkling2Renderer,
             "kimi-k2": KimiK2Renderer,

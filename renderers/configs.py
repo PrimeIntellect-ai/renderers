@@ -1165,6 +1165,28 @@ class DeepSeekV41RendererConfig(DeepSeekV4RendererConfig):
         return self
 
 
+class Intellect4RendererConfig(BaseRendererConfig):
+    """INTELLECT-4 renderer configuration.
+
+    ``depth`` is the reasoning budget the model was trained to follow. It
+    renders into the first system item's metadata as ``{"depth": N}``.
+    """
+
+    name: Literal["intellect-4"] = "intellect-4"
+    _template_fields = frozenset({"depth"})
+
+    depth: (
+        Literal["low", "high", "max"]
+        | Annotated[int, Field(strict=True, gt=0)]
+        | Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+        | None
+    ) = "max"
+    """A positive number, or ``low`` / ``high`` / ``max`` (16 / 32 / 128).
+
+    ``None`` renders no depth.
+    """
+
+
 class CustomRendererConfig(BaseRendererConfig):
     """Config for a renderer that lives outside this package.
 
@@ -1236,6 +1258,7 @@ RendererConfig = Annotated[
         DeepSeekR1RendererConfig,
         DeepSeekV4RendererConfig,
         DeepSeekV41RendererConfig,
+        Intellect4RendererConfig,
         CustomRendererConfig,
     ],
     Field(discriminator="name"),
@@ -1290,6 +1313,7 @@ _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
     "deepseek-r1": DeepSeekR1RendererConfig,
     "deepseek-v4": DeepSeekV4RendererConfig,
     "deepseek-v4.1": DeepSeekV41RendererConfig,
+    "intellect-4": Intellect4RendererConfig,
 }
 
 
@@ -1335,6 +1359,7 @@ __all__ = [
     "INKLING_EFFORT_MAP",
     "Inkling2RendererConfig",
     "InklingRendererConfig",
+    "Intellect4RendererConfig",
     "KimiK25RendererConfig",
     "KimiK2RendererConfig",
     "LagunaM1RendererConfig",

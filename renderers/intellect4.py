@@ -44,7 +44,7 @@ tokenizer::
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from renderers.base import (
@@ -219,6 +219,9 @@ class Intellect4Renderer:
     config_class = Intellect4RendererConfig
     supports_tools = True
     is_prefix_stable = True
+    # ``bridge_to_next_turn`` takes ``previous_tool_call_ids``; callers that hold
+    # the previous assistant message should pass its tool-call IDs.
+    supports_previous_tool_call_ids = True
 
     def __init__(
         self, tokenizer: Tokenizer, config: Intellect4RendererConfig | None = None
@@ -400,18 +403,18 @@ class Intellect4Renderer:
 
     @staticmethod
     def _tool_names(
-        messages: list[Message], previous_calls: list[str] | None = None
+        messages: list[Message],
+        previous_calls: list[tuple[str | None, str]] | None = None,
     ) -> list[str | None]:
         """Each tool output's tool name, from its ``name`` or the closest earlier assistant turn.
 
         A ``tool_call_id`` is matched only against that turn's calls, since some
         clients number call ids per turn and the same id repeats across turns.
         An output without a match takes the call at its position.
-        ``previous_calls`` are the calls of the turn before ``messages``.
+        ``previous_calls`` are the ``(id, name)`` calls of the turn before
+        ``messages``.
         """
-        calls: list[tuple[str | None, str]] = [
-            (None, name) for name in previous_calls or []
-        ]
+        calls = list(previous_calls or [])
         names: list[str | None] = []
         position = 0
         for message in messages:
@@ -687,7 +690,14 @@ class Intellect4Renderer:
         new_messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
+        previous_tool_call_ids: Sequence[str] | None = None,
     ) -> RenderedTokens | None:
+        """``previous_tool_call_ids`` are the IDs of the previous assistant message's
+        tool calls, in order. A full render names a tool output by its
+        ``tool_call_id``, and the IDs cannot be recovered from the sampled tokens.
+        Without them, an output with no ``name`` takes the call at its position,
+        so the bridge declines when that position could name the wrong tool.
+        """
         if (
             not previous_prompt_ids
             or not new_messages
@@ -712,8 +722,16 @@ class Intellect4Renderer:
         parsed = self.parse_response(
             completion, tools=tools, prompt_ids=previous_prompt_ids
         )
-        previous_calls = [call.name for call in parsed.tool_calls if call.name]
-        tool_names = self._tool_names(new_messages, previous_calls)
+        names = [call.name for call in parsed.tool_calls if call.name]
+        ids = list(previous_tool_call_ids or [])
+        if len(ids) != len(names):
+            ids = [None] * len(names)
+            unnamed = any(
+                m.get("role") == "tool" and not m.get("name") for m in new_messages
+            )
+            if unnamed and len(set(names)) > 1:
+                return None
+        tool_names = self._tool_names(new_messages, list(zip(ids, names)))
         builder = _Builder(self._tokenizer)
         builder.prior([*previous_prompt_ids, *completion])
         builder.special(self._open["environment"], -1)

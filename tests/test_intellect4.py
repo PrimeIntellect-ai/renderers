@@ -649,6 +649,45 @@ def test_bridge_refuses_eos_and_assistant_messages():
     assert r.bridge_to_next_turn(prompt, completion, [CONVERSATION[-1]]) is None
 
 
+TWO_TOOLS = [
+    {"role": "user", "content": "go"},
+    {
+        "role": "assistant",
+        "reasoning_content": "Both.",
+        "tool_calls": [
+            call("c1", "bash", command="ls"),
+            call("c2", "edit", path="a.py", edits=[]),
+        ],
+    },
+]
+REORDERED = [
+    {"role": "tool", "tool_call_id": "c2", "content": "edited"},
+    {"role": "tool", "tool_call_id": "c1", "content": "a.py"},
+]
+
+
+@pytest.mark.parametrize(
+    "results", [REORDERED, REORDERED[::-1]], ids=["reordered", "in-order"]
+)
+def test_bridge_names_tool_outputs_by_call_id(results):
+    r = renderer()
+    prompt, completion = completion_of(TWO_TOOLS)
+    expected = r.render_ids(TWO_TOOLS + results, tools=TOOLS)
+
+    def bridge(results, ids=None):
+        return r.bridge_to_next_turn(
+            prompt, completion, results, tools=TOOLS, previous_tool_call_ids=ids
+        )
+
+    assert bridge(results, ["c1", "c2"]).token_ids == expected
+    # Without the IDs, an output's position may name the wrong tool.
+    assert bridge(results) is None
+    assert bridge(results, ["c1"]) is None
+    names = {"c1": "bash", "c2": "edit"}
+    named = [{**m, "name": names[m["tool_call_id"]]} for m in results]
+    assert bridge(named).token_ids == expected
+
+
 def wire_assistant(parsed):
     """The assistant message a client builds from a parsed completion."""
     calls = [call for call in parsed.tool_calls if call.name]
@@ -708,7 +747,10 @@ def rollout(conversation, *, tools=TOOLS, sample=None, keep_tool_names=False):
         )
         rendered = None
         if prompt is not None and bridgeable(tail):
-            rendered = r.bridge_to_next_turn(prompt, completion, tail, tools=tools)
+            ids = [c["id"] for c in history[-1].get("tool_calls") or []]
+            rendered = r.bridge_to_next_turn(
+                prompt, completion, tail, tools=tools, previous_tool_call_ids=ids
+            )
             bridged += rendered is not None
         if rendered is None:
             rendered = r.render(history + tail, tools=tools, add_generation_prompt=True)

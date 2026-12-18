@@ -121,6 +121,45 @@ def test_inkling2_tool_parser_text_and_call():
     assert tool_calls[0].token_span is not None
 
 
+def _deepseek_v3_call(name: str, args: str = "{}") -> str:
+    return (
+        "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>"
+        f"{name}\n```json\n{args}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>"
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "get_weather",
+        "get-weather",
+        "github.search",
+        "ns.sub.tool",
+        "mcp_server.get-user_info",
+        "mcp__ns-1.tool-2",
+    ],
+)
+def test_deepseek_v3_tool_parser_preserves_full_tool_name(name):
+    tok = load_tokenizer("deepseek-ai/DeepSeek-V3")
+    parser = get_tool_parser("deepseek-v3", tok)
+    ids = tok.encode(_deepseek_v3_call(name, '{"q": "x"}'), add_special_tokens=False)
+    _, tool_calls = parser.extract(list(ids))
+    assert len(tool_calls) == 1
+    assert tool_calls[0].status == ToolCallParseStatus.OK
+    assert tool_calls[0].name == name
+    assert tool_calls[0].arguments == {"q": "x"}
+
+
+def test_deepseek_v3_tool_parser_rejects_empty_tool_name():
+    tok = load_tokenizer("deepseek-ai/DeepSeek-V3")
+    parser = get_tool_parser("deepseek-v3", tok)
+    ids = tok.encode(_deepseek_v3_call(""), add_special_tokens=False)
+    _, tool_calls = parser.extract(list(ids))
+    assert len(tool_calls) == 1
+    assert tool_calls[0].name is None
+    assert tool_calls[0].status == ToolCallParseStatus.MISSING_NAME
+
+
 @pytest.mark.parametrize(
     "payload",
     [

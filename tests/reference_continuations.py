@@ -16,6 +16,14 @@ REASONING = "Check the weather carefully."
 ANSWER = "It is sunny in Tokyo."
 
 
+def tool_call_id(case, index):
+    """A tool-call id that the checkpoint's reference template accepts."""
+    if case.resolved_renderer == "mistral-3":
+        # Mistral's template raises unless an id is exactly nine characters.
+        return f"call{index:05d}"
+    return f"functions.get_weather:{index}"
+
+
 def reference_continuation(tok, case, kwargs, messages, tools, *, calls=0):
     options = {
         k: v for k, v in (dict(case.oracle_defaults) | kwargs).items() if v is not None
@@ -48,7 +56,7 @@ def reference_continuation(tok, case, kwargs, messages, tools, *, calls=0):
     if calls:
         assistant["tool_calls"] = [
             {
-                "id": f"functions.get_weather:{index}",
+                "id": tool_call_id(case, index),
                 "type": "function",
                 "function": {"name": "get_weather", "arguments": {"city": city}},
             }

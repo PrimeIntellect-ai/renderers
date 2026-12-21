@@ -10,7 +10,12 @@ from functools import lru_cache
 
 import pytest
 from parity import MODEL_CATALOG, TOOLS, kwarg_combinations
-from reference_continuations import ANSWER, REASONING, reference_continuation
+from reference_continuations import (
+    ANSWER,
+    REASONING,
+    reference_continuation,
+    tool_call_id,
+)
 from replay import assert_evidence, replay_client
 
 from renderers import create_renderer
@@ -172,7 +177,7 @@ async def test_reference_continuation_after_tool_dispatch(case):
         "content": result["content"],
         "tool_calls": [
             {
-                "id": "functions.get_weather:0",
+                "id": tool_call_id(case, 0),
                 "type": "function",
                 "function": {"name": call.name, "arguments": arguments},
             }
@@ -188,7 +193,7 @@ async def test_reference_continuation_after_tool_dispatch(case):
         {
             "role": "tool",
             "name": call.name,
-            "tool_call_id": "functions.get_weather:0",
+            "tool_call_id": tool_call_id(case, 0),
             "content": observation,
         },
     ]

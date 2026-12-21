@@ -2208,3 +2208,103 @@ def _build_inkling_tool_call(
         token_span=token_span,
         status=status,
     )
+
+
+def _parse_mistral3_block(
+    block: str, token_span: tuple[int, int]
+) -> list[ParsedToolCall]:
+    """Parse the JSON after one ``[TOOL_CALLS]`` marker into call attempts."""
+    text = block.strip()
+    try:
+        parsed: Any = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+        # Same tolerance as vLLM's Mistral parser: take the JSON list out of
+        # whatever surrounds it before giving up.
+        match = re.search(r"\[\s*\{.*\}\s*\]", text, re.DOTALL)
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+            except json.JSONDecodeError:
+                parsed = None
+        if parsed is None:
+            return [
+                ParsedToolCall(
+                    raw=block,
+                    token_span=token_span,
+                    status=ToolCallParseStatus.INVALID_JSON,
+                )
+            ]
+
+    calls: list[ParsedToolCall] = []
+    for item in parsed if isinstance(parsed, list) else [parsed]:
+        raw = json.dumps(item, ensure_ascii=False)
+        if not isinstance(item, dict):
+            calls.append(
+                ParsedToolCall(
+                    raw=raw,
+                    token_span=token_span,
+                    status=ToolCallParseStatus.MALFORMED_STRUCTURE,
+                )
+            )
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not name:
+            calls.append(
+                ParsedToolCall(
+                    raw=raw,
+                    token_span=token_span,
+                    status=ToolCallParseStatus.MISSING_NAME,
+                )
+            )
+            continue
+        call_id = item.get("id")
+        calls.append(
+            ParsedToolCall(
+                raw=raw,
+                name=name,
+                arguments=item.get("arguments", {}),
+                token_span=token_span,
+                status=ToolCallParseStatus.OK,
+                id=call_id if isinstance(call_id, str) else None,
+            )
+        )
+    return calls
+
+
+def parse_mistral3(
+    tokenizer,
+    token_ids: list[int],
+    *,
+    stop_ids: set[int],
+) -> ParsedResponse:
+    """Parse Mistral v3 (Tekken) completion tokens.
+
+    A tool-calling reply is optional text, then the ``[TOOL_CALLS]`` token,
+    then a JSON list of calls — ``[{"name": ..., "arguments": {...}, "id":
+    ...}]`` — then ``</s>``. The ``id`` is optional. Every ``[TOOL_CALLS]``
+    marker starts a block, and each block is parsed on its own. Plain replies
+    are bare text followed by ``</s>``.
+
+    Text is returned as sampled, not stripped: the renderer writes assistant
+    text back verbatim, so trimming it here would change the re-rendered
+    tokens. Mistral ships no reasoning channel, so ``reasoning_content`` is
+    always ``None``.
+    """
+    ids = _strip_stop_tokens(token_ids, stop_ids)
+
+    tool_calls_id = tokenizer.convert_tokens_to_ids("[TOOL_CALLS]")
+    starts = _find_all(ids, tool_calls_id) if isinstance(tool_calls_id, int) else []
+    if not starts:
+        return ParsedResponse(content=_decode(tokenizer, ids), reasoning_content=None)
+
+    tool_calls: list[ParsedToolCall] = []
+    bounds = [*starts, len(ids)]
+    for begin, end in zip(bounds, bounds[1:]):
+        block = _decode(tokenizer, ids[begin + 1 : end])
+        tool_calls.extend(_parse_mistral3_block(block, (begin + 1, end)))
+    return ParsedResponse(
+        content=_decode(tokenizer, ids[: starts[0]]),
+        reasoning_content=None,
+        tool_calls=tool_calls,
+    )

@@ -2,8 +2,9 @@
 
 The oracle is selected from the resolved renderer, not assumed to be Hugging
 Face ``apply_chat_template``. Most checkpoints currently route to that adapter,
-DeepSeek V4 routes to its shipped Python-encoder contract, and GPT-OSS routes to
-Harmony. ``render_reference`` is the single invocation path for all three.
+DeepSeek V4 routes to its shipped Python-encoder contract, GPT-OSS routes to
+Harmony, and Mistral routes to its chat template applied in ``mistral-common``'s
+normal form. ``render_reference`` is the single invocation path for all four.
 
 The compact DSV4 implementation below is deliberately test-side and independent
 of ``renderers.deepseek_v4``.  It mirrors the public chat/tool branches of the
@@ -419,6 +420,28 @@ def _render_hugging_face(
     return list(result)
 
 
+def _render_mistral_v3(
+    tokenizer: Any,
+    messages: list[dict[str, Any]],
+    **kwargs: Any,
+) -> list[int]:
+    """Mistral-Nemo's chat template, applied in ``mistral-common``'s normal form.
+
+    The template writes the system prompt only when the conversation ends on a
+    user turn, which drops it from every later prompt of an agent loop;
+    ``mistral-common`` always writes it on the last user turn. Folding the
+    system text into that turn first makes the template do the same.
+    """
+    conversation = copy.deepcopy(messages)
+    if conversation and conversation[0].get("role") == "system":
+        system = _text(conversation.pop(0).get("content"))
+        for message in reversed(conversation):
+            if message.get("role") == "user":
+                message["content"] = f"{system}\n\n{_text(message.get('content'))}"
+                break
+    return _render_hugging_face(tokenizer, conversation, **kwargs)
+
+
 def _render_deepseek_v4(
     tokenizer: Any,
     messages: list[dict[str, Any]],
@@ -607,6 +630,7 @@ REFERENCE_ORACLES: Mapping[str, ReferenceOracle] = MappingProxyType(
         "hugging-face": ReferenceOracle("hugging-face", _render_hugging_face),
         "deepseek-v4": ReferenceOracle("deepseek-v4", _render_deepseek_v4),
         "harmony": ReferenceOracle("harmony", _render_harmony),
+        "mistral-v3": ReferenceOracle("mistral-v3", _render_mistral_v3),
     }
 )
 """All available reference implementations, keyed by stable oracle name."""
@@ -617,6 +641,7 @@ RENDERER_ORACLE_ROUTES: Mapping[str, str] = MappingProxyType(
     {
         "deepseek-v4": "deepseek-v4",
         "gpt-oss": "harmony",
+        "mistral-3": "mistral-v3",
     }
 )
 """Renderer families whose canonical reference is not a Jinja template."""

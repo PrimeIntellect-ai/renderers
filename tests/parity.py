@@ -255,6 +255,24 @@ MODEL_CATALOG = (
     _model("poolside/Laguna-M.1", bridge=False),
     _model("poolside/Laguna-XS-2.1", roundtrip=False, bridge=False),
     _model("poolside/Laguna-S-2.1", roundtrip=False, bridge=False),
+    # The Nemo template rejects tool-call ids that are not exactly 9 characters,
+    # and the shared corpus uses ``call_1``-style ids. Those cells are excluded
+    # here; tests/test_mistral3.py covers tool calls with valid ids.
+    _model(
+        "mistralai/Mistral-Nemo-Instruct-2407",
+        bridge=False,
+        excluded={
+            "tool-call-content",
+            "tool-call-none",
+            "multiple-tool-calls",
+            "multiple-tool-calls-content",
+            "tool-response",
+            "named-tool-response",
+            "consecutive-tool-responses",
+            "full-tool-cycle",
+            "multi-step-tool-cycle",
+        },
+    ),
     _model(
         "meta-llama/Llama-3.2-1B-Instruct",
         bridge=True,

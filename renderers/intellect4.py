@@ -152,13 +152,41 @@ def _argument_text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
 
-def _is_string_schema(schema: Any) -> bool:
+def _json_type(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "string"
+
+
+def _schema_types(schema: Any) -> set[str] | None:
+    """JSON types a parameter schema admits by ``type`` or ``anyOf``/``oneOf``;
+    ``None`` if it admits any."""
     if not isinstance(schema, Mapping):
-        return False
+        return None
     kind = schema.get("type")
-    if isinstance(kind, list):
-        return [k for k in kind if k != "null"] == ["string"]
-    return kind == "string"
+    if isinstance(kind, (str, list)):
+        types = {kind} if isinstance(kind, str) else set(kind)
+    else:
+        branches = schema.get("anyOf") or schema.get("oneOf")
+        if not isinstance(branches, list) or not branches:
+            return None
+        types = set()
+        for branch in branches:
+            branch_types = _schema_types(branch)
+            if branch_types is None:
+                return None
+            types |= branch_types
+    return types | {"integer"} if "number" in types else types
 
 
 class _Violation(Exception):
@@ -660,12 +688,20 @@ class Intellect4Renderer:
 
     @staticmethod
     def _argument_value(text: str, schema: Any) -> Any:
-        if schema is None or _is_string_schema(schema):
+        if schema is None:
+            return text
+        allowed = _schema_types(schema)
+        if allowed == {"string"}:
             return text
         try:
-            return json.loads(text)
+            decoded = json.loads(text)
         except json.JSONDecodeError:
             return text
+        if allowed is None or "string" not in allowed:
+            return decoded
+        # Strings render raw, so text that spells a type the schema does not
+        # admit is the string itself.
+        return decoded if _json_type(decoded) in allowed - {"string"} else text
 
     # Multi-turn
 

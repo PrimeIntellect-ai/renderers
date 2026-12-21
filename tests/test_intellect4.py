@@ -456,6 +456,8 @@ NOTE_TOOL = {
         {"text": "Paris", "tag": "[1]", "label": "{}", "title": "[1]", "flag": True},
         {"text": '"quoted"', "tag": "", "label": "", "flag": "5", "size": 3},
         {"title": "null-free", "flag": "Paris", "size": "big"},
+        # Past Python's int digit limit, json.loads raises ValueError.
+        {"text": "9" * 5000},
     ],
 )
 def test_string_union_arguments_round_trip(arguments):

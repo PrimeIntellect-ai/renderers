@@ -695,7 +695,7 @@ class Intellect4Renderer:
             return text
         try:
             decoded = json.loads(text)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return text
         if allowed is None or "string" not in allowed:
             return decoded

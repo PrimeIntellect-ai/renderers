@@ -428,6 +428,53 @@ def test_arguments_decode_by_schema_type():
     assert untyped.arguments == {k: _argument_text(v) for k, v in arguments.items()}
 
 
+NOTE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "note",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "text": {"type": ["string", "null"]},
+                "tag": {"type": ["null", "string"]},
+                "count": {"type": ["integer", "null"]},
+                "label": {"type": "string"},
+                "title": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                "flag": {"type": ["string", "boolean"]},
+                "size": {"type": ["number", "string"]},
+            },
+        },
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"text": None, "tag": None, "count": None, "label": "null", "title": None},
+        {"text": "5", "tag": "true", "count": 5, "label": "5", "title": "5"},
+        {"text": "Paris", "tag": "[1]", "label": "{}", "title": "[1]", "flag": True},
+        {"text": '"quoted"', "tag": "", "label": "", "flag": "5", "size": 3},
+        {"title": "null-free", "flag": "Paris", "size": "big"},
+        # Past Python's int digit limit, json.loads raises ValueError.
+        {"text": "9" * 5000},
+    ],
+)
+def test_string_union_arguments_round_trip(arguments):
+    messages = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "tool_calls": [call("c", "note", **arguments)]},
+    ]
+    prompt, completion = completion_of(messages)
+    (parsed,) = (
+        renderer()
+        .parse_response(completion, tools=[NOTE_TOOL], prompt_ids=prompt)
+        .tool_calls
+    )
+    assert parsed.status is ToolCallParseStatus.OK
+    assert parsed.arguments == arguments
+
+
 def test_parse_answer_with_eos_stop_and_trailing_tokens():
     r = renderer()
     prompt, completion = completion_of(CONVERSATION)

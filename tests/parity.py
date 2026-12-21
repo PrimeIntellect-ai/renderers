@@ -310,6 +310,10 @@ MODEL_CATALOG = (
     ),
 )
 
+# Registered renderers with no catalog checkpoint. INTELLECT-4 has no reference
+# chat template to check against; tests/test_intellect4.py covers it.
+UNCATALOGED_RENDERERS = frozenset({"intellect-4"})
+
 
 def models_for(suite: str) -> tuple[ModelCase, ...]:
     return tuple(case for case in MODEL_CATALOG if suite in case.suites)

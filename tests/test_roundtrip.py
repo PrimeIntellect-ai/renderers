@@ -9,7 +9,7 @@ import json
 from functools import lru_cache
 
 import pytest
-from parity import MODEL_CATALOG, TOOLS, kwarg_combinations
+from parity import MODEL_CATALOG, TOOLS, UNCATALOGED_RENDERERS, kwarg_combinations
 from reference_continuations import ANSWER, REASONING, reference_continuation
 from replay import assert_evidence, replay_client
 
@@ -46,7 +46,7 @@ _CASES = [
 
 
 def test_continuation_catalog_covers_registered_renderers():
-    assert set(MODEL_RENDERER_MAP.values()) <= {
+    assert set(MODEL_RENDERER_MAP.values()) - UNCATALOGED_RENDERERS <= {
         case.resolved_renderer for case in MODEL_CATALOG
     }
 

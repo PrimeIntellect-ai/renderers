@@ -21,7 +21,10 @@ def test_build_mm_token_type_ids_marks_ranges():
 
 
 # Chat templates that drop an assistant's text when the message has tool calls.
-_DROPS_TOOL_CALL_CONTENT = {"meta-models/Muse-Glimmer-30B"}
+_DROPS_TOOL_CALL_CONTENT = {
+    "meta-models/Muse-Glimmer-30B",
+    "mistralai/Mistral-Nemo-Instruct-2407",
+}
 
 
 def _expected(tokenizer, messages, **kwargs):

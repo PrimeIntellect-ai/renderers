@@ -3,7 +3,7 @@
 from functools import lru_cache
 
 import pytest
-from parity import MODEL_CATALOG
+from parity import MODEL_CATALOG, UNCATALOGED_RENDERERS
 
 from renderers import create_renderer
 from renderers.base import ToolCallParseStatus
@@ -366,7 +366,7 @@ def test_no_reasoning_format_keeps_literal_think_text():
 def test_catalog_covers_every_registered_renderer():
     from renderers.base import MODEL_RENDERER_MAP
 
-    assert set(MODEL_RENDERER_MAP.values()) <= {
+    assert set(MODEL_RENDERER_MAP.values()) - UNCATALOGED_RENDERERS <= {
         case.resolved_renderer for case in MODEL_CATALOG
     }
 

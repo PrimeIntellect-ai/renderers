@@ -245,12 +245,13 @@ class GLM45Renderer(TokenRenderer):
         boundary = self.parse_response(
             previous_completion_ids, prompt_ids=previous_prompt_ids, tools=tools
         )
-        if boundary.reasoning_complete is False:
-            if any(t in self.get_stop_token_ids() for t in previous_completion_ids):
-                return None
-            previous_completion_ids = [*previous_completion_ids, self._think_end]
+        previous_completion_ids, stopped_in_reasoning = self._close_open_reasoning_turn(
+            boundary.reasoning_complete is False,
+            previous_completion_ids,
+            [self._think_end],
+        )
 
-        if should_rerender_for_thinking_retention(
+        if not stopped_in_reasoning and should_rerender_for_thinking_retention(
             self.effective_thinking_retention,
             new_messages,
         ):

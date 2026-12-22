@@ -245,15 +245,15 @@ async def test_unfinished_reasoning_survives_client_and_controls_bridge(
     bridge = renderer.bridge_to_next_turn(
         result["prompt_ids"], sampled, [{"role": "user", "content": "Continue."}]
     )
+    assert bridge is not None
+    prefix = result["prompt_ids"] + sampled
+    assert bridge.token_ids[: len(prefix)] == prefix
+    assert not any(bridge.sampled_mask[len(prefix) :])
     if stopped:
-        assert bridge is None
+        assert len(bridge.token_ids) > len(prefix)
     else:
-        assert bridge is not None
-        prefix = result["prompt_ids"] + sampled
-        assert bridge.token_ids[: len(prefix)] == prefix
         close = tok.encode("</think>", add_special_tokens=False)
         assert bridge.token_ids[len(prefix) : len(prefix) + len(close)] == close
-        assert not any(bridge.sampled_mask[len(prefix) :])
 
 
 def teardown_module():

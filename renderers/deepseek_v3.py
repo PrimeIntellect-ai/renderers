@@ -270,15 +270,13 @@ class DeepSeekV3Renderer(TokenRenderer):
             tool_start_id=self._tool_calls_begin,
             assistant_prefix="<｜Assistant｜>",
         )
-        if boundary.is_open:
-            if any(t in self.get_stop_token_ids() for t in previous_completion_ids):
-                return None
-            previous_completion_ids = [
-                *previous_completion_ids,
-                *list(self._tokenizer.encode("</think>", add_special_tokens=False)),
-            ]
+        previous_completion_ids, stopped_in_reasoning = self._close_open_reasoning_turn(
+            boundary.is_open,
+            previous_completion_ids,
+            self._tokenizer.encode("</think>", add_special_tokens=False),
+        )
 
-        if should_rerender_for_thinking_retention(
+        if not stopped_in_reasoning and should_rerender_for_thinking_retention(
             self.effective_thinking_retention,
             new_messages,
         ):

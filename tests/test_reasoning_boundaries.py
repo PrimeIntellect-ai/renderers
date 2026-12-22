@@ -25,6 +25,45 @@ _NO_REASONING = {"llama-3", "qwen3-instruct-2507"}
 # Inkling 2 declines a truncated turn, as Thinking Machines' own renderer does.
 _NO_TRUNCATED_BRIDGE = {"inkling-2"}
 
+# Renderers whose bridge keeps a turn that a stop token closed while the
+# reasoning region was still open: the sampled tokens are the whole turn, so
+# extending them verbatim is the only next prompt that is an extension of what
+# the model actually produced (#190). The remaining formats keep their own
+# close semantics and still decline a stop inside an open region: Gemma 4's
+# channel end / <eos> and Harmony's analysis channel are closed by their own
+# markers, and Inkling / Muse Glimmer defer to their reference parsers.
+_PRESERVES_STOPPED_OPEN_TURN = {
+    "deepseek-r1",
+    "deepseek-r1-0528",
+    "deepseek-v3",
+    "deepseek-v4",
+    "glm-4.5",
+    "glm-5",
+    "glm-5.1",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "hy3",
+    "intellect-3",
+    "kimi-k2",
+    "kimi-k2.5",
+    "laguna-m.1",
+    "laguna-s-2.1",
+    "laguna-xs-2.1",
+    "laguna-xs.2",
+    "minimax-m2",
+    "nemotron-3",
+    "nemotron-3-ultra",
+    "nemotron-3.5",
+    "prime-qwen3",
+    "qwen3",
+    "qwen3-thinking-2507",
+    "qwen3-vl",
+    "qwen3.5",
+    "qwen3.6",
+    "qwen3.8",
+    "qwen4",
+}
+
 
 @lru_cache(None)
 def _renderer(name):
@@ -146,6 +185,18 @@ def test_every_reasoning_bridge_preserves_prefix_or_refuses_sampled_stop(name):
             assert stopped_bridge.token_ids[: prefix_len + 1] == prompt + incomplete + [
                 stop
             ]
+        elif name in _PRESERVES_STOPPED_OPEN_TURN:
+            # The stop token closed the turn: keep the sampled tokens verbatim
+            # and extend from them instead of declining into a re-render that
+            # drops the reasoning still inside the open region.
+            assert stopped_bridge is not None, (
+                f"{name}: declined a turn its stop token already closed"
+            )
+            assert stopped_bridge.token_ids[: prefix_len + 1] == prompt + incomplete + [
+                stop
+            ]
+            assert len(stopped_bridge.token_ids) > prefix_len + 1
+            assert not any(stopped_bridge.sampled_mask[prefix_len + 1 :])
         else:
             assert stopped_bridge is None
 

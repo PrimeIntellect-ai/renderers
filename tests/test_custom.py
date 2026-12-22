@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import pickle
+import re
 import textwrap
+from pathlib import Path
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
@@ -18,6 +20,8 @@ from renderers import (
     merge_chat_template_kwargs,
     template_field_names,
 )
+
+DOCS = Path(__file__).parent.parent / "docs/custom-renderers.md"
 
 TOY_SOURCE = textwrap.dedent(
     """
@@ -146,35 +150,13 @@ def test_public_helpers_resolve_custom_template_fields(toy_file):
         merge_chat_template_kwargs(config, {"cache_size": 1})
 
 
-GLM53_NO_THINKING_SOURCE = textwrap.dedent(
-    """
-    from typing import Literal
-
-    from renderers.configs import GLM53RendererConfig
-    from renderers.glm5 import GLM53Renderer
-
-
-    class NoThinkingGLM53Config(GLM53RendererConfig):
-        name: Literal["glm-5.3-no-thinking"] = "glm-5.3-no-thinking"
-
-
-    class NoThinkingGLM53Renderer(GLM53Renderer):
-        config_class = NoThinkingGLM53Config
-
-        def _emit_generation_prompt(self, emit_special) -> None:
-            emit_special(self._assistant, -1, is_sampled=False, is_content=False)
-            emit_special(self._think, -1, is_sampled=False, is_content=False)
-            emit_special(self._think_end, -1, is_sampled=False, is_content=False)
-    """
-)
-
-
 @pytest.mark.model
-def test_readme_example_prefills_the_think_block(tmp_path):
+def test_documented_example_prefills_the_think_block(tmp_path):
     from tests.model_assets import load_test_tokenizer as load_tokenizer
 
     path = tmp_path / "glm53_no_thinking.py"
-    path.write_text(GLM53_NO_THINKING_SOURCE)
+    [_, source] = re.findall(r"```python\n(.*?)```", DOCS.read_text(), re.DOTALL)
+    path.write_text(source)
     tokenizer = load_tokenizer("zai-org/GLM-5.3-BF16")
     messages = [{"role": "user", "content": "What is 2 + 2?"}]
 

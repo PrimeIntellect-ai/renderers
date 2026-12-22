@@ -91,6 +91,7 @@ class TokenStream(_Tokens):
         super().__init__(tokenizer, previous_ids, previous_media)
         self._encode = encode or partial(tokenizer.encode, add_special_tokens=False)
         self._overlap_is_content = overlap_is_content
+        self._short_texts: dict[str, list[int]] = {}
 
     def ids(
         self,
@@ -127,7 +128,11 @@ class TokenStream(_Tokens):
         is_content: bool = False,
     ) -> None:
         if text:
-            ids = self._encode(text)
+            ids = self._short_texts.get(text)
+            if ids is None:
+                ids = self._encode(text)
+                if len(text) <= 32:  # role headers and such repeat for every message
+                    self._short_texts[text] = ids
             self.ids(ids, msg_idx, is_sampled=is_sampled, is_content=is_content)
 
     def segments(

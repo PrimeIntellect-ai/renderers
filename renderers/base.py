@@ -15,6 +15,7 @@ from typing import (
     cast,
     runtime_checkable,
 )
+from weakref import WeakKeyDictionary
 
 if TYPE_CHECKING:
     from renderers.configs import (
@@ -1945,6 +1946,9 @@ class AttributedTextSegments(list[tuple[int, bool]]):
         self.has_content_attribution = has_content_attribution
 
 
+_HAS_OFFSETS: WeakKeyDictionary[Tokenizer, bool] = WeakKeyDictionary()
+
+
 def _get_offset_tokenizer(tokenizer: Tokenizer) -> OffsetTokenizer | None:
     """Return ``tokenizer`` when it supports character offsets, else ``None``.
 
@@ -1955,16 +1959,26 @@ def _get_offset_tokenizer(tokenizer: Tokenizer) -> OffsetTokenizer | None:
     loaded via :func:`load_tokenizer` are ``PreTrainedTokenizerFast``
     instances that satisfy this capability, but BYO tokenizers need not.
     """
+    try:
+        has_offsets = _HAS_OFFSETS.get(tokenizer)
+        if has_offsets is None:
+            has_offsets = _HAS_OFFSETS[tokenizer] = _probe_offsets(tokenizer)
+    except TypeError:  # cannot be a weak key
+        has_offsets = _probe_offsets(tokenizer)
+    return cast(OffsetTokenizer, tokenizer) if has_offsets else None
+
+
+def _probe_offsets(tokenizer: Tokenizer) -> bool:
     call = getattr(tokenizer, "__call__", None)
     if not callable(call):
-        return None
+        return False
     try:
         encoding = call("a", add_special_tokens=False, return_offsets_mapping=True)
         encoding["input_ids"]
         encoding["offset_mapping"]
     except (KeyError, NotImplementedError, TypeError, ValueError):
-        return None
-    return cast(OffsetTokenizer, tokenizer)
+        return False
+    return True
 
 
 def _infer_offsets_from_decode(
@@ -2121,74 +2135,34 @@ def attribute_text_segments(
 
     Empty input or empty joined text returns an empty list.
     """
+    segments = [segment for segment in segments if segment[0]]
     if not segments:
         return AttributedTextSegments([], has_content_attribution=True)
     full_text = "".join(text for text, _ in segments)
-    if not full_text:
-        return AttributedTextSegments([], has_content_attribution=True)
 
-    offset_tokenizer = _get_offset_tokenizer(tokenizer)
-    if offset_tokenizer is None:
+    if _get_offset_tokenizer(tokenizer) is None:
         token_ids = tokenizer.encode(full_text, add_special_tokens=False)
         return AttributedTextSegments(
             ((token_id, False) for token_id in token_ids),
             has_content_attribution=False,
         )
-    encoding = offset_tokenizer(
-        full_text,
-        add_special_tokens=False,
-        return_offsets_mapping=True,
+    kinds = {is_content for _, is_content in segments}
+    if len(kinds) == 1:  # no need to know where a token starts
+        is_content = kinds.pop()
+        token_ids = tokenizer.encode(full_text, add_special_tokens=False)
+        return AttributedTextSegments(
+            ((token_id, is_content) for token_id in token_ids),
+            has_content_attribution=True,
+        )
+    owned = attribute_message_segments(
+        tokenizer,
+        [(text, is_content, -1) for text, is_content in segments],
+        overlap_is_content=overlap_is_content,
     )
-    token_ids = list(encoding["input_ids"])
-    offsets = list(encoding["offset_mapping"])
-
-    # Build segment char-span lookup. Track the half-open span
-    # [seg_start, seg_end) of each segment and its is_content bit.
-    spans: list[tuple[int, int, bool]] = []
-    pos = 0
-    for text, is_content in segments:
-        spans.append((pos, pos + len(text), is_content))
-        pos += len(text)
-    total_len = pos
-
-    out: list[tuple[int, bool]] = []
-    last_is_content = spans[-1][2] if spans else False
-    for tok_id, (start, end) in zip(token_ids, offsets):
-        if start >= total_len:
-            # Token's character offset is past every segment (shouldn't
-            # normally happen for add_special_tokens=False, but defensive
-            # against tokenizer-specific edge cases).
-            out.append((tok_id, last_is_content))
-            continue
-        if overlap_is_content and end > start:
-            out.append(
-                (
-                    tok_id,
-                    any(
-                        seg_is_content
-                        for seg_start, seg_end, seg_is_content in spans
-                        if seg_start < end and start < seg_end
-                    ),
-                )
-            )
-            continue
-        # Find the segment that contains `start`. Segments are
-        # contiguous and ordered, so a linear scan is fine — the inner
-        # loop runs at most len(segments) times per token and segments
-        # is typically 2-3 in practice.
-        is_content = last_is_content
-        for seg_start, seg_end, seg_is_content in spans:
-            if seg_start <= start < seg_end:
-                is_content = seg_is_content
-                break
-        else:
-            # start == total_len handled above; the remaining case is
-            # an empty segment in the middle. Empty segments emit no
-            # characters, so no token can land in them; fall through to
-            # the last non-empty segment's bit.
-            pass
-        out.append((tok_id, is_content))
-    return AttributedTextSegments(out, has_content_attribution=True)
+    return AttributedTextSegments(
+        ((token_id, is_content) for token_id, is_content, _ in owned),
+        has_content_attribution=True,
+    )
 
 
 def attribute_message_segments(

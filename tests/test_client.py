@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import base64
 import copy
 import json
@@ -6,6 +7,13 @@ import json
 import httpx
 import numpy as np
 import pytest
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    InternalServerError,
+    RateLimitError,
+)
 
 from renderers import MalformedGenerateResponseError
 from renderers.base import (
@@ -15,6 +23,7 @@ from renderers.base import (
     ToolCallParseStatus,
 )
 from renderers.client import (
+    _resolve_max_prompt_len,
     _parse_compact_logprobs,
     _parse_completion_top_logprobs,
     _parse_replayed_support,
@@ -1234,3 +1243,78 @@ def test_generate_forwards_reasoning_state_without_classifying_acceptance(
     assert result["completion_ids"] == [7, 8]
     assert result["completion_logprobs"] == pytest.approx([-0.1, -0.2])
     assert result["content"] == ""
+
+
+class _ModelsClient:
+    _count = itertools.count()
+
+    def __init__(self, *failures):
+        # Results are cached by URL, so every client needs its own.
+        self.base_url = f"http://models-{next(self._count)}:8000/v1"
+        self.failures = list(failures)
+        self.calls = 0
+
+    async def get(self, path, *, cast_to):
+        self.calls += 1
+        await asyncio.sleep(0)
+        if self.failures:
+            raise self.failures.pop(0)
+        return {"data": [{"id": "m", "max_model_len": 4}]}
+
+
+_REQUEST = httpx.Request("GET", "http://models/v1/models")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        APITimeoutError(_REQUEST),
+        APIConnectionError(request=_REQUEST),
+        InternalServerError(
+            "", response=httpx.Response(503, request=_REQUEST), body=None
+        ),
+        RateLimitError("", response=httpx.Response(429, request=_REQUEST), body=None),
+        APIStatusError("", response=httpx.Response(408, request=_REQUEST), body=None),
+    ],
+    ids=["timeout", "connection", "503", "429", "408"],
+)
+def test_max_prompt_len_lookup_is_repeated_after_a_temporary_failure(failure):
+    client = _ModelsClient(failure)
+    assert asyncio.run(_resolve_max_prompt_len(client, "m")) is None
+    assert asyncio.run(_resolve_max_prompt_len(client, "m")) == 4
+
+
+def test_concurrent_callers_share_a_failed_max_prompt_len_lookup():
+    async def race():
+        client = _ModelsClient(*[APITimeoutError(_REQUEST)] * 3)
+        caps = await asyncio.gather(
+            *(_resolve_max_prompt_len(client, "m") for _ in range(3))
+        )
+        return caps, client.calls
+
+    assert asyncio.run(race()) == ([None] * 3, 1)
+
+
+def test_cancelled_caller_does_not_cancel_the_max_prompt_len_lookup():
+    async def race():
+        client = _ModelsClient()
+        first, second = (
+            asyncio.create_task(_resolve_max_prompt_len(client, "m")) for _ in range(2)
+        )
+        await asyncio.sleep(0)
+        first.cancel()
+        return await second, client.calls
+
+    assert asyncio.run(race()) == (4, 1)
+
+
+def test_max_prompt_len_lookup_works_in_several_event_loops():
+    async def race():
+        client = _ModelsClient()
+        caps = await asyncio.gather(
+            *(_resolve_max_prompt_len(client, "m") for _ in range(3))
+        )
+        return caps, client.calls
+
+    for _ in range(2):
+        assert asyncio.run(race()) == ([4, 4, 4], 1)

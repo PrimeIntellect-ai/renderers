@@ -22,11 +22,11 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    load_json,
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    name_and_arguments,
 )
 from renderers.configs import MiniMaxM2RendererConfig
 from renderers.parsing import parse_minimax
@@ -367,32 +367,22 @@ class MiniMaxM2Renderer(TokenRenderer):
 
             invoke_block = "\n"
             for tc in tool_calls:
-                func = tc.get("function") or tc
-                name = func.get("name", "")
-                arguments = func.get("arguments", {})
+                name, arguments = name_and_arguments(tc)
 
                 invoke_block += '<invoke name="' + name + '">\n'
-                # OpenAI canonical form: arguments is a JSON string. Parse it so the
-                # per-argument rendering below still works.
-                if isinstance(arguments, str):
-                    try:
-                        arguments = load_json(arguments)
-                    except ValueError:
-                        arguments = {}
-                if isinstance(arguments, dict):
-                    for arg_name, arg_value in arguments.items():
-                        val_str = (
-                            arg_value
-                            if isinstance(arg_value, str)
-                            else json.dumps(arg_value, ensure_ascii=False)
-                        )
-                        invoke_block += (
-                            '<parameter name="'
-                            + arg_name
-                            + '">'
-                            + val_str
-                            + "</parameter>\n"
-                        )
+                for arg_name, arg_value in arguments.items():
+                    val_str = (
+                        arg_value
+                        if isinstance(arg_value, str)
+                        else json.dumps(arg_value, ensure_ascii=False)
+                    )
+                    invoke_block += (
+                        '<parameter name="'
+                        + arg_name
+                        + '">'
+                        + val_str
+                        + "</parameter>\n"
+                    )
                 invoke_block += "</invoke>\n"
 
             out.text(invoke_block, orig_idx, is_sampled=True, is_content=True)

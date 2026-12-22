@@ -755,10 +755,3 @@ def test_json_string_arguments_render_like_a_mapping():
     assert renderer.render_ids(as_json, tools=TOOLS) == renderer.render_ids(
         as_dict, tools=TOOLS
     )
-    with pytest.raises(ValueError, match="arguments"):
-        renderer.render_ids(
-            [
-                as_dict[0],
-                {**as_dict[1], "tool_calls": [_call("a", "get_weather", "[1, 2]")]},
-            ]
-        )

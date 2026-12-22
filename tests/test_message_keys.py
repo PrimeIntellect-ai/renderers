@@ -6,6 +6,7 @@ import pytest
 
 from renderers import create_renderer
 from renderers.gemma4 import Gemma4Renderer
+from renderers.gpt_oss import GptOssRenderer
 from renderers.inkling import InklingRenderer
 from renderers.inkling2 import Inkling2Renderer
 from renderers.llama_3 import Llama3Renderer
@@ -58,3 +59,32 @@ def test_missing_content_key_renders_no_content(renderer, role):
     expected = renderer.render_ids(messages)
     del message["content"]
     assert renderer.render_ids(messages) == expected
+
+
+@pytest.mark.parametrize("arguments", [None, "", "not JSON", "[1]", "null", [1]])
+def test_broken_arguments_are_no_arguments(renderer, arguments):
+    """As in vLLM. They would make every later turn fail otherwise."""
+    if isinstance(renderer, (InklingRenderer, Inkling2Renderer)):
+        pytest.skip("Thinking Machines' renderer refuses them")
+    if isinstance(renderer, GptOssRenderer):
+        pytest.skip("vLLM gives harmony the string as it is")
+
+    def render(arguments):
+        function = {"name": "f", "arguments": arguments}
+        call = {"id": "functions.f:0", "type": "function", "function": function}
+        answer = {"role": "assistant", "content": "", "tool_calls": [call]}
+        return renderer.render([{"role": "user", "content": "Hi"}, answer])
+
+    assert render(arguments) == render({})
+
+
+@pytest.mark.model
+@pytest.mark.parametrize("model", ["Qwen/Qwen3-8B", "moonshotai/Kimi-K2-Instruct"])
+def test_arguments_are_written_by_the_template(model):
+    """Also if the caller's JSON has other spaces, or escapes that it doesn't need."""
+    tokenizer = load_test_tokenizer(model)
+    function = {"name": "f", "arguments": '{"a":[1,2],"b":"Z\\u00fcrich"}'}
+    call = {"id": "functions.f:0", "type": "function", "function": function}
+    answer = {"role": "assistant", "content": "", "tool_calls": [call]}
+    ids = create_renderer(tokenizer).render_ids([answer])
+    assert '{"a": [1, 2], "b": "Zürich"}' in tokenizer.decode(ids)

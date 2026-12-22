@@ -59,11 +59,11 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    load_json,
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     unmark_prefill,
+    name_and_arguments,
 )
 from renderers.configs import (
     LagunaM1RendererConfig,
@@ -435,25 +435,17 @@ class LagunaXS2Renderer(TokenRenderer):
 
         tool_calls = msg.get("tool_calls") or []
         for tc in tool_calls:
-            func = tc.get("function") or tc
-            name = func.get("name", "")
-            arguments = func.get("arguments", {})
-            if isinstance(arguments, str):
-                try:
-                    arguments = load_json(arguments)
-                except ValueError:
-                    arguments = {}
+            name, arguments = name_and_arguments(tc)
 
             out.special(self._tool_call, msg_idx, is_sampled=True, is_content=True)
             inner = name + "\n"
-            if isinstance(arguments, dict):
-                for k, v in arguments.items():
-                    inner += "<arg_key>" + k + "</arg_key>\n"
-                    if isinstance(v, str):
-                        val_text = v
-                    else:
-                        val_text = json.dumps(v, ensure_ascii=False)
-                    inner += "<arg_value>" + val_text + "</arg_value>\n"
+            for k, v in arguments.items():
+                inner += "<arg_key>" + k + "</arg_key>\n"
+                if isinstance(v, str):
+                    val_text = v
+                else:
+                    val_text = json.dumps(v, ensure_ascii=False)
+                inner += "<arg_value>" + val_text + "</arg_value>\n"
             out.text(inner, msg_idx, is_sampled=True, is_content=True)
             out.special(self._tool_call_end, msg_idx, is_sampled=True, is_content=True)
             out.text("\n", msg_idx, is_sampled=True, is_content=True)
@@ -793,25 +785,17 @@ class LagunaXS21Renderer(LagunaXS2Renderer):
 
         tool_calls = msg.get("tool_calls") or []
         for tc in tool_calls:
-            func = tc.get("function") or tc
-            name = func.get("name", "")
-            arguments = func.get("arguments", {})
-            if isinstance(arguments, str):
-                try:
-                    arguments = load_json(arguments)
-                except ValueError:
-                    arguments = {}
+            name, arguments = name_and_arguments(tc)
 
             out.special(self._tool_call, msg_idx, is_sampled=True, is_content=True)
             inner = name
-            if isinstance(arguments, dict):
-                for k, v in arguments.items():
-                    inner += "<arg_key>" + k + "</arg_key>"
-                    if isinstance(v, str):
-                        val_text = v
-                    else:
-                        val_text = json.dumps(v, ensure_ascii=False)
-                    inner += "<arg_value>" + val_text + "</arg_value>"
+            for k, v in arguments.items():
+                inner += "<arg_key>" + k + "</arg_key>"
+                if isinstance(v, str):
+                    val_text = v
+                else:
+                    val_text = json.dumps(v, ensure_ascii=False)
+                inner += "<arg_value>" + val_text + "</arg_value>"
             out.text(inner, msg_idx, is_sampled=True, is_content=True)
             out.special(self._tool_call_end, msg_idx, is_sampled=True, is_content=True)
 

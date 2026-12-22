@@ -31,12 +31,12 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    load_json,
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
     unmark_prefill,
+    name_and_arguments,
 )
 from renderers.configs import Qwen35RendererConfig
 from renderers.parsing import parse_qwen35
@@ -712,9 +712,7 @@ class Qwen35Renderer(TokenRenderer):
         tool_calls = msg.get("tool_calls") or []
         if tool_calls:
             for tc_idx, tc in enumerate(tool_calls):
-                func = tc.get("function") or tc
-                name = func.get("name", "")
-                arguments = func.get("arguments", {})
+                name, arguments = name_and_arguments(tc)
 
                 # Separator before <tool_call>
                 if tc_idx == 0:
@@ -733,26 +731,18 @@ class Qwen35Renderer(TokenRenderer):
                 )
 
                 # Render arguments
-                # OpenAI canonical form: arguments is a JSON string. Parse it so the
-                # per-argument rendering below still works.
-                if isinstance(arguments, str):
-                    try:
-                        arguments = load_json(arguments)
-                    except ValueError:
-                        arguments = {}
-                if isinstance(arguments, dict):
-                    for arg_name, arg_value in arguments.items():
-                        value_str = self._render_arg_value(arg_value)
-                        out.text(
-                            "<parameter="
-                            + arg_name
-                            + ">\n"
-                            + value_str
-                            + "\n</parameter>\n",
-                            msg_idx,
-                            is_sampled=True,
-                            is_content=True,
-                        )
+                for arg_name, arg_value in arguments.items():
+                    value_str = self._render_arg_value(arg_value)
+                    out.text(
+                        "<parameter="
+                        + arg_name
+                        + ">\n"
+                        + value_str
+                        + "\n</parameter>\n",
+                        msg_idx,
+                        is_sampled=True,
+                        is_content=True,
+                    )
 
                 out.text("</function>\n", msg_idx, is_sampled=True, is_content=True)
                 out.special(

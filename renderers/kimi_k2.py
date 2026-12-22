@@ -27,6 +27,7 @@ from renderers.base import (
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    name_and_arguments,
 )
 from renderers.configs import KimiK2RendererConfig
 from renderers.parsing import parse_kimi_k2
@@ -422,13 +423,8 @@ class KimiK2Renderer(TokenRenderer):
                 is_content=True,
             )
             for tc in tool_calls:
-                func = tc.get("function") or tc
-                arguments = func.get("arguments", {})
-                args_str = (
-                    json.dumps(arguments, ensure_ascii=False)
-                    if not isinstance(arguments, str)
-                    else arguments
-                )
+                _, arguments = name_and_arguments(tc)
+                args_str = json.dumps(arguments, ensure_ascii=False)
                 # The Jinja template emits ``tool_call['id']`` verbatim —
                 # empty when missing. Round-trip parseability requires the
                 # caller to provide an id in ``functions.{name}:{idx}`` form

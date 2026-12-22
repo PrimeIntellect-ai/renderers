@@ -19,11 +19,11 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    load_json,
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     unmark_prefill,
+    name_and_arguments,
 )
 from renderers.configs import GLM45RendererConfig
 from renderers.parsing import parse_glm
@@ -363,9 +363,7 @@ class GLM45Renderer(TokenRenderer):
             out.text("\n" + content.strip(), msg_idx, is_sampled=True, is_content=True)
 
         for tc_idx, tc in enumerate(tool_calls):
-            func = tc.get("function") or tc
-            name = func.get("name", "")
-            arguments = func.get("arguments", {})
+            name, arguments = name_and_arguments(tc)
 
             # The template opens every call with "\n<tool_call>"; only the
             # first call's "\n" is already carried by the content text above.
@@ -373,39 +371,27 @@ class GLM45Renderer(TokenRenderer):
                 out.text("\n", msg_idx, is_sampled=True, is_content=True)
             out.special(self._tool_call_tok, msg_idx, is_sampled=True, is_content=True)
             out.text(name + "\n", msg_idx, is_sampled=True, is_content=True)
-            # OpenAI canonical form: arguments is a JSON string. Parse it so the
-            # per-argument rendering below still works.
-            if isinstance(arguments, str):
-                try:
-                    arguments = load_json(arguments)
-                except ValueError:
-                    arguments = {}
-            if isinstance(arguments, dict):
-                for arg_name, arg_value in arguments.items():
-                    out.special(
-                        self._arg_key, msg_idx, is_sampled=True, is_content=True
+            for arg_name, arg_value in arguments.items():
+                out.special(self._arg_key, msg_idx, is_sampled=True, is_content=True)
+                out.text(arg_name, msg_idx, is_sampled=True, is_content=True)
+                out.special(
+                    self._arg_key_end, msg_idx, is_sampled=True, is_content=True
+                )
+                out.text("\n", msg_idx, is_sampled=True, is_content=True)
+                out.special(self._arg_value, msg_idx, is_sampled=True, is_content=True)
+                if isinstance(arg_value, str):
+                    out.text(arg_value, msg_idx, is_sampled=True, is_content=True)
+                else:
+                    out.text(
+                        json.dumps(arg_value, ensure_ascii=False),
+                        msg_idx,
+                        is_sampled=True,
+                        is_content=True,
                     )
-                    out.text(arg_name, msg_idx, is_sampled=True, is_content=True)
-                    out.special(
-                        self._arg_key_end, msg_idx, is_sampled=True, is_content=True
-                    )
-                    out.text("\n", msg_idx, is_sampled=True, is_content=True)
-                    out.special(
-                        self._arg_value, msg_idx, is_sampled=True, is_content=True
-                    )
-                    if isinstance(arg_value, str):
-                        out.text(arg_value, msg_idx, is_sampled=True, is_content=True)
-                    else:
-                        out.text(
-                            json.dumps(arg_value, ensure_ascii=False),
-                            msg_idx,
-                            is_sampled=True,
-                            is_content=True,
-                        )
-                    out.special(
-                        self._arg_value_end, msg_idx, is_sampled=True, is_content=True
-                    )
-                    out.text("\n", msg_idx, is_sampled=True, is_content=True)
+                out.special(
+                    self._arg_value_end, msg_idx, is_sampled=True, is_content=True
+                )
+                out.text("\n", msg_idx, is_sampled=True, is_content=True)
             out.special(
                 self._tool_call_end_tok, msg_idx, is_sampled=True, is_content=True
             )

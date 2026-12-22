@@ -50,6 +50,7 @@ from renderers.base import (
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    name_and_arguments,
 )
 from renderers.configs import Llama3RendererConfig
 from renderers.parsing import parse_llama_3
@@ -270,13 +271,8 @@ class Llama3Renderer(TokenRenderer):
                         "per assistant message."
                     )
                 tc = tool_calls[0]
-                func = tc.get("function") or tc
-                name = func.get("name", "")
-                arguments = func.get("arguments", {})
-                if isinstance(arguments, str):
-                    args_str = arguments
-                else:
-                    args_str = json.dumps(arguments, ensure_ascii=False)
+                name, arguments = name_and_arguments(tc)
+                args_str = json.dumps(arguments, ensure_ascii=False)
                 out.special(self._start_header, msg_idx)
                 out.text("assistant", msg_idx)
                 out.special(self._end_header, msg_idx)

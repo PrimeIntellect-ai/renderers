@@ -57,8 +57,9 @@ from renderers.base import (
     Message,
     ParsedResponse,
     RenderedTokens,
-    ToolSpec,
     Tokenizer,
+    ToolSpec,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -463,8 +464,8 @@ class LagunaXS2Renderer(TokenRenderer):
             arguments = func.get("arguments", {})
             if isinstance(arguments, str):
                 try:
-                    arguments = json.loads(arguments)
-                except json.JSONDecodeError:
+                    arguments = load_json(arguments)
+                except ValueError:
                     arguments = {}
 
             out.special(self._tool_call, msg_idx, is_sampled=True, is_content=True)
@@ -831,8 +832,8 @@ class LagunaXS21Renderer(LagunaXS2Renderer):
             arguments = func.get("arguments", {})
             if isinstance(arguments, str):
                 try:
-                    arguments = json.loads(arguments)
-                except json.JSONDecodeError:
+                    arguments = load_json(arguments)
+                except ValueError:
                     arguments = {}
 
             out.special(self._tool_call, msg_idx, is_sampled=True, is_content=True)

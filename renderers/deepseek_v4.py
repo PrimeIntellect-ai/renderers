@@ -33,6 +33,7 @@ from renderers.base import (
     _get_offset_tokenizer,
     _infer_offsets_from_decode,
     extract_message_tool_names,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -403,8 +404,8 @@ class DeepSeekV4Renderer(TokenRenderer):
     def _tool_call_arguments(raw_arguments: Any) -> Any:
         if isinstance(raw_arguments, str):
             try:
-                return json.loads(raw_arguments)
-            except (json.JSONDecodeError, TypeError):
+                return load_json(raw_arguments)
+            except (ValueError, TypeError):
                 return {"arguments": raw_arguments}
         if isinstance(raw_arguments, Mapping):
             return dict(raw_arguments)
@@ -829,7 +830,7 @@ class DeepSeekV4Renderer(TokenRenderer):
         self,
         token_ids: list[int],
         *,
-        tools: list[ToolSpec] | None = None,  # noqa: ARG002
+        tools: list[ToolSpec] | None = None,
         prompt_ids: list[int] | None = None,
     ) -> ParsedResponse:
         return parse_deepseek_v4(
@@ -851,6 +852,7 @@ class DeepSeekV4Renderer(TokenRenderer):
             grammar=self._grammar,
             invoke_tag=self._invoke_tag,
             parameter_tag=self._parameter_tag,
+            tools=tools,
         )
 
     def get_stop_token_ids(self) -> list[int]:

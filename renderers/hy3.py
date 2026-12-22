@@ -33,8 +33,9 @@ from renderers.base import (
     Message,
     ParsedResponse,
     RenderedTokens,
-    ToolSpec,
     Tokenizer,
+    ToolSpec,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -394,8 +395,8 @@ class Hy3Renderer(TokenRenderer):
         # parse it so per-argument rendering still fires.
         if isinstance(arguments, str):
             try:
-                arguments = json.loads(arguments)
-            except json.JSONDecodeError:
+                arguments = load_json(arguments)
+            except ValueError:
                 arguments = {}
         if isinstance(arguments, dict):
             for key, value in arguments.items():
@@ -441,11 +442,7 @@ class Hy3Renderer(TokenRenderer):
             tool_calls_id=self._tool_calls,
             tool_call_id=self._tool_call,
             tool_call_end_id=self._tool_call_end,
-            tool_sep_id=self._tool_sep,
-            arg_key_id=self._arg_key,
-            arg_key_end_id=self._arg_key_end,
-            arg_value_id=self._arg_value,
-            arg_value_end_id=self._arg_value_end,
+            tag_suffix=":opensource",
             tools=tools,
             prefilled_thinking=prompt_ends_in_reasoning(
                 self._tokenizer,

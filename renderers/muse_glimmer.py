@@ -46,6 +46,7 @@ from renderers.base import (
     _get_offset_tokenizer,
     _infer_offsets_from_decode,
     extract_message_tool_names,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -136,8 +137,8 @@ def _arguments(tool_call: Mapping[str, Any]) -> Mapping[str, Any]:
     if isinstance(args, str):
         # The template requires a mapping; accept OpenAI-style JSON strings.
         try:
-            args = json.loads(args) if args.strip() else {}
-        except json.JSONDecodeError as exc:
+            args = load_json(args) if args.strip() else {}
+        except ValueError as exc:
             raise ValueError(
                 "Muse Glimmer tool_call.function.arguments must be a JSON object"
             ) from exc
@@ -784,8 +785,8 @@ class MuseGlimmerRenderer(TokenRenderer):
             for p in _PARAM_RE.finditer(m.group("body")):
                 value = p.group("value")
                 try:
-                    value = json.loads(value)
-                except (json.JSONDecodeError, ValueError):
+                    value = load_json(value)
+                except ValueError:
                     pass
                 arguments[p.group("key")] = value
             calls.append(

@@ -26,6 +26,7 @@ from renderers.base import (
     Tokenizer,
     ToolSpec,
     extract_message_tool_names,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -341,10 +342,6 @@ class GLM5Renderer(TokenRenderer):
             think_end_id=self._think_end,
             tool_call_id=self._tool_call_tok,
             tool_call_end_id=self._tool_call_end_tok,
-            arg_key_id=self._arg_key,
-            arg_key_end_id=self._arg_key_end,
-            arg_value_id=self._arg_value,
-            arg_value_end_id=self._arg_value_end,
             tools=tools,
             thinking_enabled=getattr(self.config, "enable_thinking", True),
         )
@@ -548,8 +545,8 @@ class GLM5Renderer(TokenRenderer):
             # per-argument rendering below still works.
             if isinstance(arguments, str):
                 try:
-                    arguments = json.loads(arguments)
-                except json.JSONDecodeError:
+                    arguments = load_json(arguments)
+                except ValueError:
                     arguments = {}
             if isinstance(arguments, dict):
                 for arg_name, arg_value in arguments.items():
@@ -873,8 +870,8 @@ class GLM53Renderer(GLM5Renderer):
             arguments = func.get("arguments", {})
             if isinstance(arguments, str):
                 try:
-                    arguments = json.loads(arguments)
-                except json.JSONDecodeError:
+                    arguments = load_json(arguments)
+                except ValueError:
                     arguments = {}
             if not isinstance(arguments, dict):
                 arguments = {}

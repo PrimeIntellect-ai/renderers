@@ -106,6 +106,16 @@ def test_float_family_coerces(raw, expected, exact_type):
     assert used_fallback is False
 
 
+def test_large_integer_declared_as_number_keeps_its_digits():
+    value, _ = _coerce_arg_value("12345678901234567890", {"type": "number"})
+    assert value == 12345678901234567890
+
+
+def test_hy3_keeps_a_whole_float():
+    value, _ = _coerce_arg_value("1.0", {"type": "number"}, keep_floats=True)
+    assert type(value) is float
+
+
 def test_float_failure_keeps_raw_and_flags_fallback():
     value, used_fallback = _coerce_arg_value("not-a-number", {"type": "float"})
     assert value == "not-a-number"

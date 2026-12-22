@@ -12,12 +12,13 @@ from renderers.base import (
     Message,
     ParsedResponse,
     RenderedTokens,
-    ToolSpec,
     Tokenizer,
+    ToolSpec,
     _content_mask_or_empty,
     _get_offset_tokenizer,
     attribute_text_segments,
     extract_message_tool_names,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -469,8 +470,8 @@ class PrimeQwen3Renderer(TokenRenderer):
                 # degrade malformed payloads to no parameters like Qwen3.5.
                 if isinstance(arguments, str):
                     try:
-                        arguments = json.loads(arguments)
-                    except json.JSONDecodeError:
+                        arguments = load_json(arguments)
+                    except ValueError:
                         arguments = {}
                 if not isinstance(arguments, Mapping):
                     arguments = {}

@@ -1,6 +1,7 @@
 """Token-aware boundaries and state transitions for tagged completion grammars."""
 
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 
@@ -50,24 +51,21 @@ def _text_lexemes(
         re.escape(marker)
         for marker in sorted(markers, key=lambda marker: len(marker), reverse=True)
     )
-    cursor = 0
-    token_cursor = 0
-    decoded_end = 0
+    prefixes = range(len(ids) + 1)
 
-    def token_boundary(char_offset: int, *, end: bool) -> int:
-        nonlocal token_cursor, decoded_end
-        while decoded_end < char_offset and token_cursor < len(ids):
-            token_cursor += 1
-            decoded_end = len(_decode(tokenizer, ids[:token_cursor]))
+    def decoded_length(count: int) -> int:
+        return len(_decode(tokenizer, ids[:count]))
+
+    cursor = first = last = 0
+    for match in re.finditer(pattern, text):
         # A token may contain both framing whitespace and part of a delimiter.
         # Cover the whole token without re-encoding or editing sampled IDs.
-        return offset + token_cursor - int(not end and decoded_end > char_offset)
-
-    for match in re.finditer(pattern, text):
-        start = token_boundary(match.start(), end=False)
-        end = token_boundary(match.end(), end=True)
-        yield _Lexeme("text", text[cursor : match.start()], offset, start)
-        yield _Lexeme(markers[match.group()], match.group(), start, end)
+        first = bisect_right(prefixes, match.start(), lo=last, key=decoded_length) - 1
+        last = bisect_left(prefixes, match.end(), lo=first, key=decoded_length)
+        yield _Lexeme("text", text[cursor : match.start()], offset, offset + first)
+        yield _Lexeme(
+            markers[match.group()], match.group(), offset + first, offset + last
+        )
         cursor = match.end()
     yield _Lexeme("text", text[cursor:], offset, offset + len(ids))
 
@@ -191,12 +189,12 @@ DEEPSEEK_V4_GRAMMAR = TaggedGrammar(
     },
 )
 
-# vLLM's ``deepseek_v41`` parser: V4's rules with space-prefixed tag names and
-# no misspelled section openers.
+# vLLM's ``deepseek_v41`` parser: V4's rules with space-prefixed tag names.
 DEEPSEEK_V41_GRAMMAR = TaggedGrammar(
     DEEPSEEK_V4_GRAMMAR.transitions,
     {
         "<｜DSML｜ calls>": "section_start",
+        "<｜DSML｜ tool_calls>": "section_start",
         "</｜DSML｜ calls>": "section_end",
         "<｜DSML｜ invoke": "tool_start",
         "</｜DSML｜ invoke>": "tool_end",

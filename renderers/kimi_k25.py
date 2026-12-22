@@ -35,10 +35,11 @@ from renderers.base import (
     ParsedResponse,
     ParsedToolCall,
     RenderedTokens,
+    Tokenizer,
     ToolCallParseStatus,
     ToolSpec,
-    Tokenizer,
     _require_transformers,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -580,8 +581,8 @@ def _parse_kimi_k2_response(
                 arguments: dict[str, Any] | str
                 invalid_json = False
                 try:
-                    arguments = json.loads(args_str)
-                except json.JSONDecodeError:
+                    arguments = load_json(args_str)
+                except ValueError:
                     arguments = args_str
                     invalid_json = True
                 if not func_name:

@@ -27,9 +27,10 @@ from renderers.base import (
     ParsedResponse,
     PlaceholderRange,
     RenderedTokens,
-    ToolSpec,
     Tokenizer,
+    ToolSpec,
     _require_transformers,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -685,8 +686,8 @@ class Nemotron3Renderer(TokenRenderer):
         # per-argument rendering below still works.
         if isinstance(arguments, str):
             try:
-                arguments = json.loads(arguments)
-            except json.JSONDecodeError:
+                arguments = load_json(arguments)
+            except ValueError:
                 arguments = {}
         parts = ["<tool_call>\n<function=" + name + ">\n"]
         if isinstance(arguments, dict):

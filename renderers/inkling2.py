@@ -10,7 +10,6 @@ Images are not supported; the renderer rejects them.
 
 from __future__ import annotations
 
-import json
 
 from renderers.base import (
     Message,
@@ -20,6 +19,7 @@ from renderers.base import (
     Tokenizer,
     ToolCallParseStatus,
     ToolSpec,
+    load_json,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
 )
@@ -231,7 +231,7 @@ def _parse_tool_call(
         return call
 
     try:
-        parsed = json.loads(payload)
+        parsed = load_json(payload)
     except ValueError:
         parsed = None
     if not isinstance(parsed, dict):

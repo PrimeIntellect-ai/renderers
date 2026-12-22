@@ -28,6 +28,7 @@ from renderers.base import (
     Tokenizer,
     ToolSpec,
     extract_message_tool_names,
+    load_json,
     message_reasoning,
 )
 from renderers.stream import TokenRenderer, TokenStream
@@ -212,7 +213,7 @@ def _tool_call(call: Any) -> tuple[str, dict[str, Any]]:
     arguments = function.get("arguments") or {}
     if isinstance(arguments, str):
         try:
-            arguments = json.loads(arguments)
+            arguments = load_json(arguments)
         except ValueError as exc:
             raise ValueError("tool call arguments must be a JSON object") from exc
     if not isinstance(arguments, dict):

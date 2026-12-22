@@ -24,11 +24,16 @@ Mid-conversation system messages are not supported yet.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from typing import Any, Mapping
 
-from renderers.base import Message, RenderedTokens, ToolSpec, message_reasoning
+from renderers.base import (
+    Message,
+    RenderedTokens,
+    ToolSpec,
+    load_json,
+    message_reasoning,
+)
 from renderers.configs import DeepSeekV41RendererConfig
 from renderers.deepseek_v4 import _DSML, DeepSeekV4Renderer, _LogicalMessage
 from renderers.tagged import DEEPSEEK_V41_GRAMMAR
@@ -98,8 +103,8 @@ class DeepSeekV41Renderer(DeepSeekV4Renderer):
             if not isinstance(arguments, str):
                 break
             try:
-                arguments = json.loads(arguments)
-            except json.JSONDecodeError:
+                arguments = load_json(arguments)
+            except ValueError:
                 break
         if isinstance(arguments, Mapping):
             return dict(arguments)

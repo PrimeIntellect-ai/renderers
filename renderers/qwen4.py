@@ -37,6 +37,7 @@ from renderers.base import (
     Tokenizer,
     ToolSpec,
     _require_transformers,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -206,8 +207,8 @@ def _normalize_arguments(arguments: Any) -> list[tuple[str, Any]]:
         if not stripped:
             return []
         try:
-            arguments = json.loads(stripped)
-        except json.JSONDecodeError as exc:
+            arguments = load_json(stripped)
+        except ValueError as exc:
             raise ValueError(f"tool arguments not valid JSON: {arguments!r}") from exc
     if isinstance(arguments, Mapping):
         return list(arguments.items())

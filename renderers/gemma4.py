@@ -20,7 +20,6 @@ their revision has no such prefill.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -32,10 +31,11 @@ from renderers.base import (
     ParsedResponse,
     ParsedToolCall,
     RenderedTokens,
+    Tokenizer,
     ToolCallParseStatus,
     ToolSpec,
-    Tokenizer,
     _require_transformers,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -231,8 +231,8 @@ def _coerce_tool_arguments(arguments: Any) -> Mapping[str, Any]:
         return arguments
     if isinstance(arguments, str):
         try:
-            parsed = json.loads(arguments)
-        except json.JSONDecodeError as exc:
+            parsed = load_json(arguments)
+        except ValueError as exc:
             raise TypeError(
                 "Gemma 4 tool_calls[].function.arguments must be a JSON object."
             ) from exc
@@ -348,8 +348,8 @@ class _ArgumentParser:
         if raw == "null":
             return None
         try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
+            return load_json(raw)
+        except ValueError:
             if raw:
                 return raw
             raise ValueError("missing literal") from None
@@ -919,7 +919,7 @@ class Gemma4Renderer(TokenRenderer):
         name = head.strip()
         try:
             arguments = _ArgumentParser("{" + argument_body).parse()
-        except ValueError:
+        except (ValueError, RecursionError):
             return ParsedToolCall(
                 raw=raw,
                 name=name or None,

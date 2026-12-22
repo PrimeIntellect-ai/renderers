@@ -15,10 +15,7 @@ By design ``is_content`` is a superset of ``sampled_mask``:
   ``False`` over those — ``is_content`` differentiates body from wrap.
 
 These tests parametrise across every renderer in
-``conftest.RENDERER_MODELS`` and verify the contract for hand-coded
-renderers. ``DefaultRenderer`` leaves ``is_content`` empty by design
-(the Jinja template is opaque, so the renderer cannot know the
-wrap/body split) and is exempt from the populated-length check.
+``conftest.RENDERER_MODELS``.
 
 The body-bytes decode invariant uses ``in`` (substring) rather than
 strict equality because some renderers normalise whitespace, strip

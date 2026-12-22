@@ -308,8 +308,6 @@ def test_top_logprobs_preserve_filtered_candidates(compact):
 
 
 class _FakeRenderer:
-    supports_tools = True
-
     def render(self, messages, *, tools=None, add_generation_prompt=False):
         assert messages == [{"role": "user", "content": "hi"}]
         assert tools == [{"type": "function", "function": {"name": "echo"}}]

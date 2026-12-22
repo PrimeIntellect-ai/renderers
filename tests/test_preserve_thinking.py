@@ -38,9 +38,7 @@ CONVERSATION = [
 def _make(tokenizer, renderer_name, **flags):
     """Build a fresh renderer with the given construction-time flags."""
     if renderer_name == "auto":
-        renderer_name = MODEL_RENDERER_MAP.get(
-            getattr(tokenizer, "name_or_path", ""), "default"
-        )
+        renderer_name = MODEL_RENDERER_MAP[tokenizer.name_or_path]
     config = _config_class_for(renderer_name)(**flags)
     return create_renderer(tokenizer, config)
 
@@ -49,11 +47,6 @@ def test_generic_thinking_retention_does_not_change_full_render(
     model_name, tokenizer, renderer_name, renderer
 ):
     """Generic retention is bridge policy only, not a render override."""
-    from renderers.default import DefaultRenderer
-
-    if isinstance(renderer, DefaultRenderer):
-        pytest.skip("DefaultRenderer raises on explicit retention — covered separately")
-
     default = renderer.render_ids(CONVERSATION)
     for retention in ("tool_cycle", "all"):
         explicit = _make(
@@ -70,12 +63,6 @@ def test_no_thinking_knob_implies_all_bridge_policy(
     model_name, renderer_name, tokenizer
 ):
     """No-thinking generation config means there is no thinking to evict."""
-    from renderers.default import DefaultRenderer
-
-    bare = _make(tokenizer, renderer_name)
-    if isinstance(bare, DefaultRenderer):
-        pytest.skip("DefaultRenderer has no typed no-thinking bridge policy")
-
     cfg_cls = _config_class_for(renderer_name)
     template_fields = cfg_cls.template_field_names()
     if "enable_thinking" in template_fields:

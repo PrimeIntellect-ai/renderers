@@ -24,7 +24,7 @@ pytestmark = pytest.mark.model
 
 # Both matrices visit checkpoints in groups; reuse within each group only.
 _tokenizer = lru_cache(maxsize=1)(load_tokenizer)
-# Default has no configured tool parser; Llama's template permits one call;
+# Llama's template permits one call;
 # Harmony's handoff ends generation at the first call. Other formats can emit
 # multiple calls in one sampled continuation.
 _CASES = [
@@ -32,11 +32,7 @@ _CASES = [
     for case in MODEL_CATALOG
     for kwargs in kwarg_combinations(case)
     for calls in (
-        [0]
-        if case.resolved_renderer == "default"
-        else [0, 1]
-        if case.resolved_renderer in {"llama-3", "gpt-oss"}
-        else [0, 1, 2]
+        [0, 1] if case.resolved_renderer in {"llama-3", "gpt-oss"} else [0, 1, 2]
     )
 ]
 
@@ -102,9 +98,7 @@ async def test_reference_continuation_through_generate(case, kwargs, calls):
         assert_evidence(result, sampled)
         assert result["content"].strip() == ("" if calls else ANSWER)
         assert (result["reasoning_content"] or "").strip() == reasoning
-        assert result["reasoning_complete"] is (
-            None if case.resolved_renderer == "default" else True
-        )
+        assert result["reasoning_complete"] is True
         assert result["finish_reason"] == ("tool_calls" if calls else "stop")
         assert len(result["tool_calls"]) == calls
         for call, city in zip(result["tool_calls"], ["Tokyo", "Berlin"]):
@@ -128,7 +122,7 @@ async def test_reference_continuation_through_generate(case, kwargs, calls):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
-    [case for case in MODEL_CATALOG if case.resolved_renderer != "default"],
+    MODEL_CATALOG,
     ids=lambda case: case.model,
 )
 async def test_reference_continuation_after_tool_dispatch(case):

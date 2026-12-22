@@ -9,9 +9,6 @@ Verifies for every hand-coded renderer that ``bridge_to_next_turn``:
      decoding the extension should contain the new-message content and a
      generation-prompt-looking tail.
 
-DefaultRenderer is excluded because it intentionally returns None (it
-doesn't know its template's close). That path is exercised by the caller
-fallback in ``test_renderer_e2e.py``.
 """
 
 from __future__ import annotations

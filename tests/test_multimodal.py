@@ -30,7 +30,7 @@ from renderers import (
     Qwen3VLRenderer,
     create_renderer,
 )
-from renderers.base import MODEL_RENDERER_MAP
+from renderers.base import MODEL_RENDERER_MAP, is_multimodal
 from renderers.configs import _config_class_for
 from tests.model_assets import load_test_processor, model_revision
 from tests.model_assets import load_test_tokenizer as load_tokenizer
@@ -881,11 +881,7 @@ def test_modality_registry_models_route_to_renderer():
             continue
         tokenizer = load_tokenizer(model_name)
         renderer = create_renderer(tokenizer)
-        # We expect a hand-coded VL renderer, not the default fallback.
-        assert not type(renderer).__name__.startswith("Default"), (
-            f"{model_name} routed to DefaultRenderer despite being in "
-            f"MULTIMODAL_MODELS — add it to MODEL_RENDERER_MAP."
-        )
+        assert is_multimodal(renderer), model_name
 
 
 @pytest.mark.parametrize(

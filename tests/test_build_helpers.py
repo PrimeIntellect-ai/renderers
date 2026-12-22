@@ -79,8 +79,6 @@ def test_build_training_sample_ensures_final_stop(model_name, tokenizer, rendere
     that terminate turns with the next message's role marker (GLM) get the
     canonical stop appended as the training target.
     """
-    if not renderer.render([{"role": "user", "content": "x"}]).sampled_mask:
-        return  # DefaultRenderer: no sampled_mask, role-only masking
     msgs = [
         {"role": "user", "content": "Hi"},
         {"role": "assistant", "content": "Hello!"},

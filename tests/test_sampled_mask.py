@@ -6,11 +6,7 @@ which only attributes a token to a source message. SFT loss masks
 should AND both signals so the trainer only sees tokens the model
 would actually sample.
 
-These tests parametrise across every renderer in ``conftest.RENDERER_MODELS``
-and verify the contract for hand-coded renderers. ``DefaultRenderer``
-leaves ``sampled_mask`` empty by design (the Jinja template is opaque,
-so the renderer cannot know the prompt / completion split) and is
-exempt from the populated-length check.
+These tests parametrise across every renderer in ``conftest.RENDERER_MODELS``.
 """
 
 from __future__ import annotations
@@ -36,7 +32,7 @@ def test_sampled_mask_excludes_user_and_system(model_name, renderer):
     """Every token attributed to a user / system / tool message must be
     is_sampled=False — the model never samples conversation history.
 
-    Skips renderers that don't populate sampled_mask (DefaultRenderer)."""
+    Skips renderers that don't populate sampled_mask."""
     msgs = [
         {"role": "system", "content": "You are helpful."},
         {"role": "user", "content": "Hi"},

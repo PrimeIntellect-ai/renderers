@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 
 from renderers.base import (
     MULTIMODAL_MODELS,
-    ChatTemplateTokenizer,
     Content,
     ContentPart,
     ImagePart,
@@ -53,7 +52,6 @@ from renderers.configs import (
     DeepSeekV3RendererConfig,
     DeepSeekV4RendererConfig,
     DeepSeekV41RendererConfig,
-    DefaultRendererConfig,
     Gemma4RendererConfig,
     GLM5RendererConfig,
     GLM45RendererConfig,
@@ -105,7 +103,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "DeepSeekV3Renderer": "renderers.deepseek_v3",
     "DeepSeekV4Renderer": "renderers.deepseek_v4",
     "DeepSeekV41Renderer": "renderers.deepseek_v41",
-    "DefaultRenderer": "renderers.default",
     "GLM45Renderer": "renderers.glm45",
     "GLM51Renderer": "renderers.glm5",
     "GLM53FlashRenderer": "renderers.glm5",
@@ -159,7 +156,6 @@ def __dir__() -> list[str]:
 __all__ = [
     "AutoRendererConfig",
     "BaseRendererConfig",
-    "ChatTemplateTokenizer",
     "Content",
     "ContentPart",
     "CustomRendererConfig",
@@ -171,8 +167,6 @@ __all__ = [
     "DeepSeekV4RendererConfig",
     "DeepSeekV41Renderer",
     "DeepSeekV41RendererConfig",
-    "DefaultRenderer",
-    "DefaultRendererConfig",
     "GLM45Renderer",
     "GLM45RendererConfig",
     "GLM51Renderer",

@@ -13,10 +13,6 @@ explicit value is a bridge-policy override.
 resolves it via ``MODEL_RENDERER_MAP`` and constructs the matching
 typed config with the auto config's ``thinking_retention`` field carried
 over when one was explicitly supplied.
-
-``DefaultRendererConfig`` uses ``extra="allow"`` to accept arbitrary
-Jinja kwargs as ``model_extra`` — ``DefaultRenderer`` doesn't know which
-keys its tokenizer's template will honour, so it can't enumerate them.
 """
 
 from __future__ import annotations
@@ -92,7 +88,6 @@ class BaseRendererConfig(BaseConfig):
     # as a chat-template kwarg or as renderer-internal configuration.
     _template_fields: ClassVar[frozenset[str]] = frozenset()
     _internal_fields: ClassVar[frozenset[str]] = frozenset()
-    _allow_opaque_template_kwargs: ClassVar[bool] = False
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs) -> None:
@@ -129,54 +124,6 @@ class AutoRendererConfig(BaseRendererConfig):
 
     name: Literal["auto"] = "auto"
     _template_fields = frozenset()
-
-
-class DefaultRendererConfig(BaseRendererConfig):
-    """Config for ``DefaultRenderer`` — the fallback wrapping
-    ``tokenizer.apply_chat_template``. Accepts arbitrary extra fields
-    via ``extra="allow"`` because the underlying Jinja template's kwargs
-    are unknown to us. ``DefaultRenderer`` forwards ``model_extra`` to
-    ``apply_chat_template`` verbatim.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="allow")
-
-    name: Literal["default"] = "default"
-
-    tool_parser: str | None = None
-    """Name of a tool parser registered in ``renderers.parsers`` (e.g.
-    ``"qwen3"``, ``"glm"``). Consumed only by ``DefaultRenderer``."""
-
-    reasoning_parser: str | None = None
-    """Name of a reasoning parser registered in ``renderers.parsers``
-    (e.g. ``"think"``). Consumed only by ``DefaultRenderer``."""
-
-    # tool_parser / reasoning_parser are renderer-internal — they configure
-    # DefaultRenderer's parsing pipeline, not the underlying Jinja
-    # template. Jinja kwargs live in ``model_extra`` (extra="allow").
-    _internal_fields = frozenset({"tool_parser", "reasoning_parser"})
-    _template_fields = frozenset()
-    _allow_opaque_template_kwargs = True
-
-    @model_validator(mode="after")
-    def _reject_legacy_preserve_flags(self) -> Self:
-        # ``extra="allow"`` would otherwise swallow the removed ``preserve_*``
-        # bools into ``model_extra`` and forward them to apply_chat_template,
-        # silently dropping the user's intent (DefaultRenderer can't
-        # selectively re-emit reasoning_content). Reject them like every other
-        # config's ``extra="forbid"`` does, pointing at the replacement.
-        legacy = {
-            "preserve_all_thinking",
-            "preserve_thinking_between_tool_calls",
-        } & set(self.model_extra or {})
-        if legacy:
-            raise ValueError(
-                f"{sorted(legacy)} were replaced by thinking_retention. "
-                "DefaultRenderer falls back to apply_chat_template and can't "
-                "selectively re-emit reasoning_content — use thinking_retention "
-                "on a model-specific renderer."
-            )
-        return self
 
 
 class Qwen3RendererConfig(BaseRendererConfig):
@@ -1214,7 +1161,6 @@ class CustomRendererConfig(BaseRendererConfig):
 RendererConfig = Annotated[
     Union[
         AutoRendererConfig,
-        DefaultRendererConfig,
         Qwen3RendererConfig,
         PrimeQwen3RendererConfig,
         Qwen35RendererConfig,
@@ -1269,7 +1215,6 @@ that renderer supports. Bogus combinations (e.g. ``add_vision_id`` under
 # auto config's ``thinking_retention`` field is carried over.
 _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
     "auto": AutoRendererConfig,
-    "default": DefaultRendererConfig,
     "qwen3": Qwen3RendererConfig,
     "prime-qwen3": PrimeQwen3RendererConfig,
     "qwen3.5": Qwen35RendererConfig,
@@ -1333,7 +1278,6 @@ def config_from_name(name: str) -> BaseRendererConfig | None:
 __all__ = [
     "AutoRendererConfig",
     "BaseRendererConfig",
-    "DefaultRendererConfig",
     "DeepSeekR1RendererConfig",
     "DeepSeekV3RendererConfig",
     "DeepSeekV4RendererConfig",

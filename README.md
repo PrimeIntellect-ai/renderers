@@ -23,9 +23,8 @@ A BYO tokenizer must expose `encode`, `decode`, `convert_tokens_to_ids`, and
 token IDs such as `eos_token_id`. Character offsets are optional: tokenizers
 supporting `return_offsets_mapping=True` also receive precise per-token
 `is_content` attribution; without offsets, renderers return `is_content=[]`.
-`DefaultRenderer` additionally requires `apply_chat_template`. This includes
-text-only Inkling training: `InklingRenderer` loads its Transformers processor
-only when image or audio content is actually rendered.
+This includes text-only Inkling training: `InklingRenderer` loads its
+Transformers processor only when image or audio content is actually rendered.
 
 ## At a glance
 
@@ -94,7 +93,7 @@ next_prompt_ids = r.bridge_to_next_turn(
 )
 ```
 
-Hand-coded renderers ship for `qwen3`, `qwen3-vl`, `qwen3.5`, `qwen3.6`, `qwen3.8`, `gemma4`, `glm-5`, `glm-5.1`, `glm-5.3`, `glm-5.3-flash`, `glm-4.5`, `minimax-m2`, `deepseek-v3`, `deepseek-r1`, `deepseek-v4` (V4 Flash 0731), `kimi-k2`, `kimi-k2.5` / `kimi-k2.6`, `laguna-xs.2`, `laguna-xs-2.1`, `laguna-s-2.1`, `laguna-m.1`, `nemotron-3`, `nemotron-3-ultra`, `nemotron-3.5`, `llama-3`, `gpt-oss`, `muse-glimmer`, `hy3`, `intellect-4`, `inkling` / `inkling-small`, and `prime-qwen3`. `inkling-2` (Inkling 2 Small / Mini) is a text-only template-parity renderer: it renders through the checkpoint's own chat template, adds sampled-token and content attribution, and bridges user and tool messages after a sampling stop or a complete tool call. Anything else falls back to `DefaultRenderer`, a generic `apply_chat_template` wrapper. `qwen3-vl`, `qwen3.5`, `qwen3.6`, `qwen3.8`, `gemma4`, `glm-5.3-flash`, `muse-glimmer`, `kimi-k2.5` / `kimi-k2.6`, and the Inkling checkpoints are multimodal (Inkling handles both image **and** audio; `glm-5.3-flash` and `muse-glimmer` render images only with `process_multimodal=False`).
+Hand-coded renderers ship for `qwen3`, `qwen3-vl`, `qwen3.5`, `qwen3.6`, `qwen3.8`, `gemma4`, `glm-5`, `glm-5.1`, `glm-5.3`, `glm-5.3-flash`, `glm-4.5`, `minimax-m2`, `deepseek-v3`, `deepseek-r1`, `deepseek-v4` (V4 Flash 0731), `kimi-k2`, `kimi-k2.5` / `kimi-k2.6`, `laguna-xs.2`, `laguna-xs-2.1`, `laguna-s-2.1`, `laguna-m.1`, `nemotron-3`, `nemotron-3-ultra`, `nemotron-3.5`, `llama-3`, `gpt-oss`, `muse-glimmer`, `hy3`, `intellect-4`, `inkling` / `inkling-small`, `inkling-2` (Inkling 2 Small / Mini, text only), and `prime-qwen3`. There is no generic fallback: `create_renderer` raises for any other model unless you pass a renderer config. `qwen3-vl`, `qwen3.5`, `qwen3.6`, `qwen3.8`, `gemma4`, `glm-5.3-flash`, `muse-glimmer`, `kimi-k2.5` / `kimi-k2.6`, and the Inkling checkpoints are multimodal (Inkling handles both image **and** audio; `glm-5.3-flash` and `muse-glimmer` render images only with `process_multimodal=False`).
 
 ## API
 
@@ -121,7 +120,7 @@ class Renderer(Protocol):
 of assistant-terminated conversations stay token prefixes when more
 user/tool/assistant messages are appended, with a fixed system/developer
 preamble, tools, and `add_generation_prompt=False`. `False` means this is not
-guaranteed; opaque `DefaultRenderer` templates report `False`.
+guaranteed.
 
 The flag follows the template's emit rules, independently of the
 `thinking_retention` bridge override. For example, GLM-5 with
@@ -153,20 +152,13 @@ Each hand-coded bridge:
 3. Refuses assistant content in `new_messages` — re-rendering sampled tokens would replace them with canonical template bytes.
 4. Renders only the new messages in the framing the model family expects.
 
-`DefaultRenderer.bridge_to_next_turn` returns `None` unconditionally — the template's close is unknown, so the contract can't be proven.
-
 ### Picking a renderer
 
 ```python
 r = create_renderer(tok)                # AutoRendererConfig is the implicit default
 ```
 
-Auto-detect matches `tokenizer.name_or_path` against `MODEL_RENDERER_MAP` by **exact match**. Prefix matching is intentionally off — same architecture can ship different chat templates (base vs instruct, fine-tune renames). Fine-tunes must pass an explicit typed config (e.g. `Qwen3RendererConfig()`). Unknown text-only names fall back to `DefaultRenderer`, unless `AutoRendererConfig(thinking_retention=...)` was set; the default renderer cannot implement that bridge policy.
-
-Without the `transformers` extra, exact-match registered models still
-auto-resolve. For an unknown name, renderers cannot safely probe `AutoConfig`
-to distinguish a text model from an unknown VLM; pass an explicit typed config
-such as `DefaultRendererConfig()` for a known text-only model.
+Auto-detect matches `tokenizer.name_or_path` against `MODEL_RENDERER_MAP` by **exact match**. Prefix matching is intentionally off — same architecture can ship different chat templates (base vs instruct, fine-tune renames). Any other name raises. A fine-tune that keeps its base model's template passes that renderer's config (e.g. `Qwen3RendererConfig()`); one with its own template needs a [custom renderer](#custom-renderers).
 
 ## Why use a renderer
 
@@ -197,7 +189,6 @@ from renderers import (
     AutoRendererConfig,
     Qwen3RendererConfig,
     GLM5RendererConfig,
-    DefaultRendererConfig,
 )
 
 # Auto-resolve renderer from the tokenizer's model name.
@@ -211,19 +202,11 @@ renderer = create_renderer(
 # Explicit choice — use the renderer-specific fields it exposes.
 renderer = create_renderer(tokenizer, Qwen3RendererConfig(enable_thinking=False))
 renderer = create_renderer(tokenizer, GLM5RendererConfig(clear_thinking=False))
-
-# Default renderer (apply_chat_template fallback) — extra fields are
-# captured via pydantic ``extra="allow"`` and forwarded to the Jinja
-# template; tool / reasoning parsers are typed.
-renderer = create_renderer(
-    tokenizer,
-    DefaultRendererConfig(tool_parser="qwen3", reasoning_parser="think"),
-)
 ```
 
 Discriminated union: every per-renderer config is a variant of `RendererConfig`, dispatched on the `name` field. Bogus combinations (e.g. `add_vision_id` under `name="qwen3"`) error at construction with a `pydantic.ValidationError`. Downstream pydantic configs (prime-rl orchestrator, verifiers `ClientConfig`) hold a single field typed as `RendererConfig` and inherit the same strict-per-variant validation.
 
-When `chat_template_kwargs` is passed with `config=None` / `AutoRendererConfig`, renderers first resolves the concrete renderer from the model name, then validates each key against that renderer's explicit template-kwarg allowlist. Renderer-only fields such as `image_cache_max` must be passed through the typed config instead. `Auto + unknown model + chat_template_kwargs` fails loudly; use an explicit typed config or explicit `DefaultRendererConfig` for opaque fallback templates.
+When `chat_template_kwargs` is passed with `config=None` / `AutoRendererConfig`, renderers first resolves the concrete renderer from the model name, then validates each key against that renderer's explicit template-kwarg allowlist. Renderer-only fields such as `image_cache_max` must be passed through the typed config instead.
 
 One shared behaviour flag lives on typed renderer configs: `thinking_retention`, an optional bridge-policy override. Leave it unset to derive bridge behaviour from the chat template and its renderer-exposed kwargs.
 
@@ -269,10 +252,6 @@ renderer = create_renderer(tokenizer, config)
 
 Downstream TOML configs select it the same way, with `name = "custom"` and an `import_path`.
 
-## `DefaultRenderer`
-
-Fallback for unsupported text-only models. Wraps `apply_chat_template` and accepts `tool_parser` / `reasoning_parser` (vLLM convention) plus arbitrary Jinja kwargs via `DefaultRendererConfig`'s `extra="allow"`. Explicit `thinking_retention` is rejected: `bridge_to_next_turn` returns `None` because the template's close is unknown, so multi-turn rollouts fall back to full re-render. Implementing a hand-coded renderer is a few hundred lines of Python (`render_ids` + `parse_response` + `bridge_to_next_turn`) and is the only path that closes the failure modes above by construction.
-
 ## Roadmap
 
 - **VLM expansion.** `ImagePart` support exists for Qwen3-VL, Qwen3.5-family, Gemma 4, and Kimi K2.5 / K2.6 multimodal templates. Install `renderers[multimodal]` for Pillow and the Hugging Face processors. Remaining work: audio/video support, broader VLM coverage, and more RL validation. Gemma 4 image preprocessing requires a Transformers release that provides `Gemma4Processor`.
@@ -292,8 +271,7 @@ Prefix-stability audit witnesses live in
 Each case records a renderer/config, a conversation ending in an assistant,
 messages to append, and the reason the original tokens stop being a prefix.
 Shared scenarios keep the corpus small; paired stable settings guard the
-configuration switches. `DefaultRenderer` is treated as unknown, without
-inventing a witness for its opaque template.
+configuration switches.
 
 This audit is opt-in and is not collected by the regular test suite or CI.
 Run it manually when changing renderer emission rules or the stability

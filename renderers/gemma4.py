@@ -31,7 +31,6 @@ from renderers.base import (
     MultiModalData,
     ParsedResponse,
     ParsedToolCall,
-    PlaceholderRange,
     RenderedTokens,
     ToolCallParseStatus,
     ToolSpec,
@@ -53,7 +52,7 @@ from renderers.qwen3_vl import (
     _load_pil_image,
     _store_image,
 )
-from renderers.stream import BufferedTokenStream, TokenRenderer, merge_mm_data
+from renderers.stream import BufferedTokenStream, TokenRenderer
 
 _ESCAPE = '<|"|>'
 _EMPTY_THOUGHT_PREFILL_MODELS = {
@@ -478,9 +477,6 @@ class Gemma4Renderer(TokenRenderer):
         self,
         em: BufferedTokenStream,
         part: dict[str, Any],
-        mm_hashes: dict[str, list[str]],
-        mm_placeholders: dict[str, list[PlaceholderRange]],
-        mm_items: dict[str, list[dict[str, Any]]],
         *,
         assistant_body: bool,
     ) -> None:
@@ -490,23 +486,14 @@ class Gemma4Renderer(TokenRenderer):
             is_sampled=assistant_body,
             is_content=assistant_body,
         )
-        offset = em.cursor()
         for _ in range(count):
             em.special(self._image, is_sampled=assistant_body, is_content=True)
+        item = {k: output[k] for k in ("pixel_values", "image_position_ids")}
+        em.add_media("image", image_hash, item, tokens=count)
         em.special(
             self._eoi,
             is_sampled=assistant_body,
             is_content=assistant_body,
-        )
-        mm_hashes.setdefault("image", []).append(image_hash)
-        mm_placeholders.setdefault("image", []).append(
-            PlaceholderRange(offset=offset, length=count)
-        )
-        mm_items.setdefault("image", []).append(
-            {
-                "pixel_values": output["pixel_values"],
-                "image_position_ids": output["image_position_ids"],
-            }
         )
 
     def _emit_content(
@@ -514,9 +501,6 @@ class Gemma4Renderer(TokenRenderer):
         em: BufferedTokenStream,
         content: Any,
         role: str,
-        mm_hashes: dict[str, list[str]],
-        mm_placeholders: dict[str, list[PlaceholderRange]],
-        mm_items: dict[str, list[dict[str, Any]]],
     ) -> bool:
         is_assistant = role == "assistant"
         if isinstance(content, str):
@@ -543,9 +527,6 @@ class Gemma4Renderer(TokenRenderer):
                 self._emit_image(
                     em,
                     part,
-                    mm_hashes,
-                    mm_placeholders,
-                    mm_items,
                     assistant_body=is_assistant,
                 )
                 has_content = True
@@ -570,9 +551,6 @@ class Gemma4Renderer(TokenRenderer):
         name: str,
         response: Any,
         source_idx: int,
-        mm_hashes: dict[str, list[str]],
-        mm_placeholders: dict[str, list[PlaceholderRange]],
-        mm_items: dict[str, list[dict[str, Any]]],
         *,
         emit_start: bool,
         assistant_body: bool = False,
@@ -643,9 +621,6 @@ class Gemma4Renderer(TokenRenderer):
             self._emit_image(
                 em,
                 part,
-                mm_hashes,
-                mm_placeholders,
-                mm_items,
                 assistant_body=assistant_body,
             )
 
@@ -660,9 +635,6 @@ class Gemma4Renderer(TokenRenderer):
             raise ValueError("No messages provided.")
 
         em = BufferedTokenStream(self._tokenizer)
-        mm_hashes: dict[str, list[str]] = {}
-        mm_placeholders: dict[str, list[PlaceholderRange]] = {}
-        mm_items: dict[str, list[dict[str, Any]]] = {}
 
         em.set_msg_idx(-1)
         em.special(self._bos)
@@ -819,9 +791,6 @@ class Gemma4Renderer(TokenRenderer):
                         str(response.get("name") or "unknown"),
                         response.get("response"),
                         msg_idx,
-                        mm_hashes,
-                        mm_placeholders,
-                        mm_items,
                         emit_start=True,
                         assistant_body=is_assistant,
                     )
@@ -851,9 +820,6 @@ class Gemma4Renderer(TokenRenderer):
                         name,
                         response_msg.get("content"),
                         scan,
-                        mm_hashes,
-                        mm_placeholders,
-                        mm_items,
                         emit_start=not first_response,
                     )
                     first_response = False
@@ -866,9 +832,6 @@ class Gemma4Renderer(TokenRenderer):
                 em,
                 msg.get("content"),
                 role,
-                mm_hashes,
-                mm_placeholders,
-                mm_items,
             )
 
             next_non_tool_role = None
@@ -923,17 +886,7 @@ class Gemma4Renderer(TokenRenderer):
                     em.special(token_id)
 
         em.finalize()
-        multi_modal_data = None
-        if mm_hashes or mm_placeholders or mm_items:
-            multi_modal_data = MultiModalData(
-                mm_hashes=mm_hashes,
-                mm_placeholders=mm_placeholders,
-                mm_items=mm_items,
-            )
-        return em.rendered(
-            messages,
-            multi_modal_data=multi_modal_data,
-        )
+        return em.rendered(messages)
 
     def _generation_prompt_ids(self, *, after_tool: bool) -> list[int]:
         """The prompt for a new turn, or for the turn a tool response continues."""
@@ -1186,14 +1139,9 @@ class Gemma4Renderer(TokenRenderer):
         if previous_ids is None or previous_ids[-1] == self._eos:
             return None
 
-        em = BufferedTokenStream(self._tokenizer)
-        em.token_ids = list(previous_ids)
-        em.message_indices = [-1] * len(previous_ids)
-        em.sampled_mask = [False] * len(previous_ids)
-        em.is_content = [False] * len(previous_ids)
-        hashes: dict[str, list[str]] = {}
-        placeholders: dict[str, list[PlaceholderRange]] = {}
-        items: dict[str, list[dict[str, Any]]] = {}
+        em = BufferedTokenStream(
+            self._tokenizer, previous_ids, previous_multi_modal_data
+        )
 
         if previous_ids[-1] == self._tool_response_start:
             if any(message.get("role") != "tool" for message in new_messages):
@@ -1221,9 +1169,6 @@ class Gemma4Renderer(TokenRenderer):
                     str(name),
                     message.get("content"),
                     i,
-                    hashes,
-                    placeholders,
-                    items,
                     emit_start=i > 0,
                 )
             em.set_msg_idx(-1)
@@ -1243,9 +1188,6 @@ class Gemma4Renderer(TokenRenderer):
                     em,
                     message.get("content"),
                     role,
-                    hashes,
-                    placeholders,
-                    items,
                 )
                 em.special(self._turn_end)
                 em.text("\n")
@@ -1254,12 +1196,7 @@ class Gemma4Renderer(TokenRenderer):
                 em.special(token_id)
 
         em.finalize()
-        return em.rendered(
-            new_messages,
-            multi_modal_data=merge_mm_data(
-                previous_multi_modal_data, hashes, placeholders, items
-            ),
-        )
+        return em.rendered(new_messages)
 
 
 __all__ = ["Gemma4Renderer"]

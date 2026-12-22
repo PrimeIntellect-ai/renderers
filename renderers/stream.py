@@ -21,20 +21,42 @@ from renderers.base import (
 
 
 class _Tokens:
-    def __init__(self, tokenizer: Tokenizer, previous_ids: Sequence[int] = ()) -> None:
+    def __init__(
+        self,
+        tokenizer: Tokenizer,
+        previous_ids: Sequence[int] = (),
+        previous_media: MultiModalData | None = None,
+    ) -> None:
+        """Start after ``previous_ids``, the tokens a bridge continues.
+
+        Nothing is known about those: they belong to no message, and count
+        neither as sampled nor as content. ``previous_media`` is copied.
+        """
         n = len(previous_ids)
+        media = previous_media or MultiModalData()
         self._tokenizer = tokenizer
         self.token_ids: list[int] = list(previous_ids)
         self.message_indices: list[int] = [-1] * n
         self.sampled_mask: list[bool] = [False] * n
         self.is_content: list[bool] = [False] * n
+        self._media = MultiModalData(
+            mm_hashes={k: list(v) for k, v in media.mm_hashes.items()},
+            mm_placeholders={k: list(v) for k, v in media.mm_placeholders.items()},
+            mm_items={k: list(v) for k, v in media.mm_items.items()},
+        )
 
-    def rendered(
-        self,
-        messages: list[Message],
-        *,
-        multi_modal_data: MultiModalData | None = None,
-    ) -> RenderedTokens:
+    def add_media(
+        self, modality: str, media_hash: str, item: dict[str, Any], *, tokens: int
+    ) -> None:
+        """Record an image or audio clip. The last ``tokens`` tokens stand for it."""
+        media, offset = self._media, len(self.token_ids) - tokens
+        media.mm_hashes.setdefault(modality, []).append(media_hash)
+        media.mm_placeholders.setdefault(modality, []).append(
+            PlaceholderRange(offset=offset, length=tokens)
+        )
+        media.mm_items.setdefault(modality, []).append(item)
+
+    def rendered(self, messages: list[Message]) -> RenderedTokens:
         return RenderedTokens(
             token_ids=self.token_ids,
             message_indices=self.message_indices,
@@ -42,7 +64,7 @@ class _Tokens:
             is_content=_content_mask_or_empty(self._tokenizer, self.is_content),
             message_roles=[m.get("role") or "" for m in messages],
             message_tool_names=extract_message_tool_names(messages),
-            multi_modal_data=multi_modal_data,
+            multi_modal_data=None if self._media.is_empty() else self._media,
         )
 
 
@@ -58,19 +80,15 @@ class TokenStream(_Tokens):
         self,
         tokenizer: Tokenizer,
         previous_ids: Sequence[int] = (),
+        previous_media: MultiModalData | None = None,
         *,
         encode: Callable[[str], list[int]] | None = None,
         overlap_is_content: bool = False,
     ) -> None:
-        """Start after ``previous_ids``, the tokens a bridge continues.
-
-        Nothing is known about those: they belong to no message, and count
-        neither as sampled nor as content.
-
-        ``encode`` replaces plain encoding without special tokens.
+        """``encode`` replaces plain encoding without special tokens.
         ``overlap_is_content`` is the default for :meth:`segments`.
         """
-        super().__init__(tokenizer, previous_ids)
+        super().__init__(tokenizer, previous_ids, previous_media)
         self._encode = encode or partial(tokenizer.encode, add_special_tokens=False)
         self._overlap_is_content = overlap_is_content
 
@@ -157,8 +175,13 @@ class BufferedTokenStream(_Tokens):
     doesn't split it.
     """
 
-    def __init__(self, tokenizer: Tokenizer) -> None:
-        super().__init__(tokenizer)
+    def __init__(
+        self,
+        tokenizer: Tokenizer,
+        previous_ids: Sequence[int] = (),
+        previous_media: MultiModalData | None = None,
+    ) -> None:
+        super().__init__(tokenizer, previous_ids, previous_media)
         self._segments: list[tuple[str, bool]] = []
         self._segments_sampled = False
         self._msg_idx = -1
@@ -184,7 +207,7 @@ class BufferedTokenStream(_Tokens):
         self._append(token_id, is_sampled, is_content)
 
     def cursor(self) -> int:
-        """The position of the next token, for example of a placeholder."""
+        """The number of tokens so far."""
         self.finalize()
         return len(self.token_ids)
 
@@ -199,46 +222,6 @@ class BufferedTokenStream(_Tokens):
         self.message_indices.append(self._msg_idx)
         self.sampled_mask.append(is_sampled)
         self.is_content.append(is_content)
-
-
-def merge_mm_data(
-    previous: MultiModalData | None,
-    hashes: dict[str, list[str]],
-    placeholders: dict[str, list[PlaceholderRange]],
-    items: dict[str, list[dict[str, Any]]],
-) -> MultiModalData | None:
-    """Media of earlier turns plus the new turn's, or ``None`` without any.
-
-    Copies the lists, so ``previous`` stays as it is.
-    """
-    merged_hashes = (
-        {key: list(value) for key, value in previous.mm_hashes.items()}
-        if previous
-        else {}
-    )
-    merged_placeholders = (
-        {key: list(value) for key, value in previous.mm_placeholders.items()}
-        if previous
-        else {}
-    )
-    merged_items = (
-        {key: list(value) for key, value in previous.mm_items.items()}
-        if previous
-        else {}
-    )
-    for key, value in hashes.items():
-        merged_hashes.setdefault(key, []).extend(value)
-    for key, value in placeholders.items():
-        merged_placeholders.setdefault(key, []).extend(value)
-    for key, value in items.items():
-        merged_items.setdefault(key, []).extend(value)
-    if not (merged_hashes or merged_placeholders or merged_items):
-        return None
-    return MultiModalData(
-        mm_hashes=merged_hashes,
-        mm_placeholders=merged_placeholders,
-        mm_items=merged_items,
-    )
 
 
 class TokenRenderer:

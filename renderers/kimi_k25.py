@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import partial
 from typing import Any
 
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
@@ -32,7 +33,6 @@ from renderers.base import (
     MultiModalData,
     ParsedResponse,
     ParsedToolCall,
-    PlaceholderRange,
     RenderedTokens,
     ToolCallParseStatus,
     ToolSpec,
@@ -57,7 +57,7 @@ from renderers.qwen3_vl import (
     _is_video_part,
     _load_pil_image,
 )
-from renderers.stream import TokenRenderer, TokenStream, merge_mm_data
+from renderers.stream import TokenRenderer, TokenStream
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -748,69 +748,7 @@ class KimiK25Renderer(TokenRenderer):
                 break
 
         out = TokenStream(self._tokenizer)
-        mm_hashes: dict[str, list[str]] = {}
-        mm_placeholders: dict[str, list[PlaceholderRange]] = {}
-        mm_items: dict[str, list[dict[str, Any]]] = {}
-
-        def emit_image(
-            part: dict[str, Any],
-            msg_idx: int,
-            *,
-            is_sampled: bool,
-            is_content: bool,
-        ) -> None:
-            """Emit Kimi K2.5's image wrap and accumulate ``mm_data``.
-
-            Template-equivalent expansion per image:
-                ``<|media_begin|>image<|media_content|><|media_pad|><|media_end|>\\n``
-
-            Only one ``<|media_pad|>`` lands in ``input_ids`` (the model
-            handles per-patch attention internally from ``pixel_values`` +
-            ``grid_thws``), so ``mm_placeholders.length`` is 1 per image.
-            The trailing ``\\n`` after ``<|media_end|>`` is emitted by
-            Kimi's chat template after every image — kept here verbatim
-            for byte-parity, regardless of what follows (more images,
-            text, or the ``<|im_end|>`` close).
-
-            ``is_content`` attribution: ``<|media_pad|>`` represents
-            caller-provided image data — body. The wrap tokens
-            (``<|media_begin|>``, the literal ``"image"`` prose,
-            ``<|media_content|>``, ``<|media_end|>``, the trailing
-            ``\\n``) are template-injected scaffold.
-            """
-            if process_multimodal:
-                _, features, _num_patches, h = self._process_image(part)
-            else:
-                features = h = None
-            out.special(self._media_begin, msg_idx, is_sampled=is_sampled)
-            out.text("image", msg_idx, is_sampled=is_sampled)
-            out.special(self._media_content, msg_idx, is_sampled=is_sampled)
-            offset = len(out.token_ids)
-            out.special(
-                self._media_pad,
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=is_content,
-            )
-            out.special(self._media_end, msg_idx, is_sampled=is_sampled)
-            out.text("\n", msg_idx, is_sampled=is_sampled)
-            if not process_multimodal:
-                return
-            assert features is not None and h is not None
-            mm_hashes.setdefault("image", []).append(h)
-            mm_placeholders.setdefault("image", []).append(
-                PlaceholderRange(offset=offset, length=1)
-            )
-            # ``grid_thws`` (Kimi) is the per-image equivalent of Qwen-VL's
-            # ``image_grid_thw``. Ship under Kimi's native key so the
-            # orchestrator's generic ``torch.cat``-based packer routes it
-            # directly into the model's forward kwargs.
-            mm_items.setdefault("image", []).append(
-                {
-                    "pixel_values": features["pixel_values"],
-                    "grid_thws": features["grid_thws"],
-                }
-            )
+        emit_image = partial(self._emit_image, out, process_multimodal)
 
         # ── Tool declaration prefix (comes first) ──
         # K2.5/K2.6's tokenizer auto-computes ``tools_ts_str`` and threads
@@ -897,10 +835,7 @@ class KimiK25Renderer(TokenRenderer):
         if add_generation_prompt:
             out.ids(self._generation_prompt_ids())
 
-        return out.rendered(
-            messages,
-            multi_modal_data=merge_mm_data(None, mm_hashes, mm_placeholders, mm_items),
-        )
+        return out.rendered(messages)
 
     def parse_response(
         self,
@@ -990,44 +925,12 @@ class KimiK25Renderer(TokenRenderer):
 
         # Seed combined-token list with prior turn so placeholder offsets
         # are absolute in the bridged sequence.
-        out = TokenStream(self._tokenizer, previous_ids)
-        new_hashes: dict[str, list[str]] = {}
-        new_placeholders: dict[str, list[PlaceholderRange]] = {}
-        new_items: dict[str, list[dict[str, Any]]] = {}
-
-        def emit_image(
-            part: dict[str, Any],
-            msg_idx: int = -1,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            if process_multimodal:
-                _, features, _num_patches, h = self._process_image(part)
-            else:
-                features = h = None
-            out.special(self._media_begin, msg_idx)
-            out.text("image", msg_idx)
-            out.special(self._media_content, msg_idx)
-            offset = len(out.token_ids)
-            # ``<|media_pad|>`` stands in for caller-provided image data —
-            # mark it as body when the surrounding content is body.
-            out.special(self._media_pad, msg_idx, is_content=is_content)
-            out.special(self._media_end, msg_idx)
-            out.text("\n", msg_idx)
-            if not process_multimodal:
-                return
-            assert features is not None and h is not None
-            new_hashes.setdefault("image", []).append(h)
-            new_placeholders.setdefault("image", []).append(
-                PlaceholderRange(offset=offset, length=1)
-            )
-            new_items.setdefault("image", []).append(
-                {
-                    "pixel_values": features["pixel_values"],
-                    "grid_thws": features["grid_thws"],
-                }
-            )
+        out = TokenStream(
+            self._tokenizer,
+            previous_ids,
+            previous_multi_modal_data if process_multimodal else None,
+        )
+        emit_image = partial(self._emit_image, out, process_multimodal)
 
         # Bridge handles user/system/tool only (reject_assistant_in_extension
         # blocks assistants), so no hist/suffix split needed.
@@ -1066,19 +969,42 @@ class KimiK25Renderer(TokenRenderer):
         # Generation prompt.
         out.ids(self._generation_prompt_ids())
 
-        return out.rendered(
-            new_messages,
-            multi_modal_data=merge_mm_data(
-                previous_multi_modal_data if process_multimodal else None,
-                new_hashes,
-                new_placeholders,
-                new_items,
-            ),
-        )
+        return out.rendered(new_messages)
 
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _emit_image(
+        self,
+        out: TokenStream,
+        process_multimodal: bool,
+        part: dict[str, Any],
+        msg_idx: int = -1,
+        *,
+        is_sampled: bool = False,
+        is_content: bool = False,
+    ) -> None:
+        """Emit ``<|media_begin|>image<|media_content|><|media_pad|><|media_end|>\\n``.
+
+        An image is a single ``<|media_pad|>``: the model expands it from
+        ``grid_thws``. The newline is part of the template, whatever follows.
+        """
+        features = image_hash = None
+        if process_multimodal:
+            _, features, _, image_hash = self._process_image(part)
+        out.special(self._media_begin, msg_idx, is_sampled=is_sampled)
+        out.text("image", msg_idx, is_sampled=is_sampled)
+        out.special(self._media_content, msg_idx, is_sampled=is_sampled)
+        out.special(
+            self._media_pad, msg_idx, is_sampled=is_sampled, is_content=is_content
+        )
+        if features is not None and image_hash is not None:
+            # The model's forward takes the grid under Kimi's own key.
+            item = {k: features[k] for k in ("pixel_values", "grid_thws")}
+            out.add_media("image", image_hash, item, tokens=1)
+        out.special(self._media_end, msg_idx, is_sampled=is_sampled)
+        out.text("\n", msg_idx, is_sampled=is_sampled)
 
     def _emit_content(
         self,
@@ -1098,8 +1024,7 @@ class KimiK25Renderer(TokenRenderer):
         (assistant body rewriting, etc.) don't need to know about it.
 
         Note: each image emits its own trailing ``\\n`` after
-        ``<|media_end|>`` (see ``emit_image`` closure in ``render`` /
-        ``bridge_to_next_turn``), so consecutive images naturally
+        ``<|media_end|>`` (see :meth:`_emit_image`), so consecutive images naturally
         produce the template's ``...<|media_end|>\\n<|media_begin|>...``
         pattern without an inter-image separator here.
 

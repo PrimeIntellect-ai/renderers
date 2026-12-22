@@ -35,7 +35,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -46,7 +47,6 @@ from renderers.base import (
     Message,
     MultiModalData,
     ParsedResponse,
-    PlaceholderRange,
     RenderedTokens,
     ToolSpec,
     Tokenizer,
@@ -61,7 +61,7 @@ from renderers.base import (
 from renderers.configs import INKLING_EFFORT_MAP, InklingRendererConfig
 from renderers.parsing import parse_inkling
 from renderers.qwen3_vl import _image_hash, _load_pil_image, _store_image
-from renderers.stream import TokenRenderer, TokenStream, merge_mm_data
+from renderers.stream import TokenRenderer, TokenStream
 
 # Content-part ``type`` values the template maps to each modality. Untyped
 # parts (``type`` absent) are treated as text — matching the Jinja template's
@@ -326,92 +326,8 @@ class InklingRenderer(TokenRenderer):
             raise ValueError("No messages provided.")
 
         out = TokenStream(self._tokenizer, encode=self._encode_ordinary)
-        mm_hashes: dict[str, list[str]] = {}
-        mm_placeholders: dict[str, list[PlaceholderRange]] = {}
-        mm_items: dict[str, list[dict[str, Any]]] = {}
-
-        def emit_image(
-            part: Any,
-            msg_idx: int,
-            role_open,
-            *,
-            is_sampled: bool,
-            marker_is_content: bool,
-        ) -> None:
-            pil = _load_inkling_image(part)
-            h = _image_hash(pil)
-            features, num_patches = self._process_image(pil, h)
-            role_open()
-            out.special(
-                self._content_image,
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=marker_is_content,
-            )
-            offset = len(out.token_ids)
-            for _ in range(num_patches):
-                out.special(
-                    self._image_pad, msg_idx, is_sampled=is_sampled, is_content=True
-                )
-            out.special(
-                self._end_message,
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=marker_is_content,
-            )
-            mm_hashes.setdefault("image", []).append(h)
-            mm_placeholders.setdefault("image", []).append(
-                PlaceholderRange(offset=offset, length=num_patches)
-            )
-            mm_items.setdefault("image", []).append(
-                {"pixel_values": features["pixel_values"]}
-            )
-
-        def emit_audio(
-            part: Any,
-            msg_idx: int,
-            role_open,
-            *,
-            is_sampled: bool,
-            marker_is_content: bool,
-        ) -> None:
-            wav, sr = _load_audio(part)
-            processed = self._process_audio(wav, sr)
-            n_frames = int(processed["audio_input_ids_mask"][0].sum())
-            role_open()
-            out.special(
-                self._content_audio_input,
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=marker_is_content,
-            )
-            offset = len(out.token_ids)
-            for _ in range(n_frames):
-                out.special(
-                    self._audio_pad, msg_idx, is_sampled=is_sampled, is_content=True
-                )
-            out.special(
-                self._audio_end,
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=marker_is_content,
-            )
-            out.special(
-                self._end_message,
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=marker_is_content,
-            )
-            mm_hashes.setdefault("audio", []).append(_audio_hash(wav, sr))
-            mm_placeholders.setdefault("audio", []).append(
-                PlaceholderRange(offset=offset, length=n_frames)
-            )
-            mm_items.setdefault("audio", []).append(
-                {
-                    "audio_input_ids": processed["audio_input_ids"],
-                    "audio_input_ids_mask": processed["audio_input_ids_mask"],
-                }
-            )
+        emit_image = partial(self._emit_image, out)
+        emit_audio = partial(self._emit_audio, out)
 
         tool_names = extract_message_tool_names(messages)
 
@@ -459,10 +375,7 @@ class InklingRenderer(TokenRenderer):
         if add_generation_prompt:
             out.special(self._message_model)
 
-        return out.rendered(
-            messages,
-            multi_modal_data=merge_mm_data(None, mm_hashes, mm_placeholders, mm_items),
-        )
+        return out.rendered(messages)
 
     def parse_response(
         self,
@@ -534,6 +447,59 @@ class InklingRenderer(TokenRenderer):
         out.special(self._content_xml)
         out.text(tools_json)
         out.special(self._end_message)
+
+    def _emit_image(
+        self,
+        out: TokenStream,
+        part: Any,
+        msg_idx: int,
+        role_open: Callable[[], None],
+        *,
+        is_sampled: bool,
+        marker_is_content: bool,
+    ) -> None:
+        pil = _load_inkling_image(part)
+        image_hash = _image_hash(pil)
+        features, n = self._process_image(pil, image_hash)
+        marker = partial(
+            out.special,
+            msg_idx=msg_idx,
+            is_sampled=is_sampled,
+            is_content=marker_is_content,
+        )
+        role_open()
+        marker(self._content_image)
+        out.ids([self._image_pad] * n, msg_idx, is_sampled=is_sampled, is_content=True)
+        item = {"pixel_values": features["pixel_values"]}
+        out.add_media("image", image_hash, item, tokens=n)
+        marker(self._end_message)
+
+    def _emit_audio(
+        self,
+        out: TokenStream,
+        part: Any,
+        msg_idx: int,
+        role_open: Callable[[], None],
+        *,
+        is_sampled: bool,
+        marker_is_content: bool,
+    ) -> None:
+        wav, rate = _load_audio(part)
+        features = self._process_audio(wav, rate)
+        n = int(features["audio_input_ids_mask"][0].sum())
+        marker = partial(
+            out.special,
+            msg_idx=msg_idx,
+            is_sampled=is_sampled,
+            is_content=marker_is_content,
+        )
+        role_open()
+        marker(self._content_audio_input)
+        out.ids([self._audio_pad] * n, msg_idx, is_sampled=is_sampled, is_content=True)
+        item = {k: features[k] for k in ("audio_input_ids", "audio_input_ids_mask")}
+        out.add_media("audio", _audio_hash(wav, rate), item, tokens=n)
+        marker(self._audio_end)
+        marker(self._end_message)
 
     def _emit_content(
         self,
@@ -815,83 +781,14 @@ class InklingRenderer(TokenRenderer):
         if previous_ids is None:
             return None
 
-        out = TokenStream(self._tokenizer, previous_ids, encode=self._encode_ordinary)
-        new_hashes: dict[str, list[str]] = {}
-        new_placeholders: dict[str, list[PlaceholderRange]] = {}
-        new_items: dict[str, list[dict[str, Any]]] = {}
-
-        def emit_image(
-            part, msg_idx, role_open, *, is_sampled, marker_is_content
-        ) -> None:
-            pil = _load_inkling_image(part)
-            h = _image_hash(pil)
-            features, num_patches = self._process_image(pil, h)
-            role_open()
-            out.special(
-                self._content_image,
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=marker_is_content,
-            )
-            offset = len(out.token_ids)
-            for _ in range(num_patches):
-                out.special(
-                    self._image_pad, msg_idx, is_sampled=is_sampled, is_content=True
-                )
-            out.special(
-                self._end_message,
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=marker_is_content,
-            )
-            new_hashes.setdefault("image", []).append(h)
-            new_placeholders.setdefault("image", []).append(
-                PlaceholderRange(offset=offset, length=num_patches)
-            )
-            new_items.setdefault("image", []).append(
-                {"pixel_values": features["pixel_values"]}
-            )
-
-        def emit_audio(
-            part, msg_idx, role_open, *, is_sampled, marker_is_content
-        ) -> None:
-            wav, sr = _load_audio(part)
-            processed = self._process_audio(wav, sr)
-            n_frames = int(processed["audio_input_ids_mask"][0].sum())
-            role_open()
-            out.special(
-                self._content_audio_input,
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=marker_is_content,
-            )
-            offset = len(out.token_ids)
-            for _ in range(n_frames):
-                out.special(
-                    self._audio_pad, msg_idx, is_sampled=is_sampled, is_content=True
-                )
-            out.special(
-                self._audio_end,
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=marker_is_content,
-            )
-            out.special(
-                self._end_message,
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=marker_is_content,
-            )
-            new_hashes.setdefault("audio", []).append(_audio_hash(wav, sr))
-            new_placeholders.setdefault("audio", []).append(
-                PlaceholderRange(offset=offset, length=n_frames)
-            )
-            new_items.setdefault("audio", []).append(
-                {
-                    "audio_input_ids": processed["audio_input_ids"],
-                    "audio_input_ids_mask": processed["audio_input_ids_mask"],
-                }
-            )
+        out = TokenStream(
+            self._tokenizer,
+            previous_ids,
+            previous_multi_modal_data,
+            encode=self._encode_ordinary,
+        )
+        emit_image = partial(self._emit_image, out)
+        emit_audio = partial(self._emit_audio, out)
 
         tool_names = extract_message_tool_names(new_messages)
         for i, msg in enumerate(new_messages):
@@ -921,12 +818,4 @@ class InklingRenderer(TokenRenderer):
 
         out.special(self._message_model)
 
-        return out.rendered(
-            new_messages,
-            multi_modal_data=merge_mm_data(
-                previous_multi_modal_data,
-                new_hashes,
-                new_placeholders,
-                new_items,
-            ),
-        )
+        return out.rendered(new_messages)

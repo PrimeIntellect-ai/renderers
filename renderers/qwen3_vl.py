@@ -31,6 +31,9 @@ import contextlib
 import hashlib
 import io
 import json
+from collections.abc import Iterator
+from functools import partial
+from itertools import count
 from typing import Any
 from urllib.parse import urlparse
 
@@ -40,7 +43,6 @@ from renderers.base import (
     Message,
     MultiModalData,
     ParsedResponse,
-    PlaceholderRange,
     RenderedTokens,
     ToolSpec,
     Tokenizer,
@@ -52,7 +54,7 @@ from renderers.base import (
 )
 from renderers.configs import Qwen3VLRendererConfig
 from renderers.parsing import parse_qwen3
-from renderers.stream import BufferedTokenStream, TokenRenderer, merge_mm_data
+from renderers.stream import BufferedTokenStream, TokenRenderer
 
 _TOOLS_HEADER = (
     "# Tools\n\n"
@@ -360,82 +362,14 @@ class Qwen3VLRenderer(TokenRenderer):
             raise ValueError("No messages provided.")
 
         em = BufferedTokenStream(self._tokenizer)
-        mm_hashes: dict[str, list[str]] = {}
-        mm_placeholders: dict[str, list[PlaceholderRange]] = {}
-        mm_items: dict[str, list[dict[str, Any]]] = {}
         # ``add_vision_id`` mirrors the Jinja's ``image_count`` /
         # ``video_count`` namespaces. Counters are 1-indexed and run
         # across the entire conversation; they increment unconditionally
         # on each image / video (the Qwen3-VL template increments first,
         # then emits ``Picture N: `` only when ``add_vision_id`` is set).
-        vision_counts = {"image": 0, "video": 0}
-
-        def emit_image(part: dict[str, Any]) -> None:
-            # Image placeholders are prompt-side scaffolding the user
-            # message attaches — the model never samples ``<|vision_start|>``
-            # / ``<|image_pad|>`` / ``<|vision_end|>``. The
-            # ``<|image_pad|>`` placeholders represent caller-provided
-            # image data, so they ARE body content (is_content=True);
-            # the surrounding ``<|vision_start|>`` / ``<|vision_end|>``
-            # markers are renderer-emitted scaffold.
-            if process_multimodal:
-                _, out, n, h = self._process_image(part)
-            else:
-                out = h = None
-                n = 1
-            vision_counts["image"] += 1
-            if self.config.add_vision_id:
-                em.text(f"Picture {vision_counts['image']}: ")
-            em.special(self._vision_start)
-            offset = em.cursor()
-            for _ in range(n):
-                em.special(self._image_pad, is_sampled=False, is_content=True)
-            em.special(self._vision_end)
-            if process_multimodal:
-                assert out is not None and h is not None
-                mm_hashes.setdefault("image", []).append(h)
-                mm_placeholders.setdefault("image", []).append(
-                    PlaceholderRange(offset=offset, length=n)
-                )
-                mm_items.setdefault("image", []).append(
-                    {
-                        "pixel_values": out["pixel_values"],
-                        "image_grid_thw": out["image_grid_thw"],
-                    }
-                )
-
-        def render_media_content(content: Any) -> None:
-            """Emit a user/tool content list with media handled inline.
-
-            User / tool content is conversation context the model never
-            samples — every text fragment goes in as ``is_sampled=False``.
-            Text from the caller IS the message body, so every text
-            fragment is ``is_content=True``; the vision-marker specials
-            around image_pad placeholders are scaffold (handled in
-            :func:`emit_image`).
-            """
-            if isinstance(content, str):
-                em.text(content, is_sampled=False, is_content=True)
-                return
-            if not isinstance(content, list):
-                em.text(
-                    self._render_text_content(content),
-                    is_sampled=False,
-                    is_content=True,
-                )
-                return
-            for item in content:
-                if isinstance(item, str):
-                    em.text(item, is_sampled=False, is_content=True)
-                elif isinstance(item, dict):
-                    if _is_image_part(item):
-                        emit_image(item)
-                    elif _is_video_part(item):
-                        raise NotImplementedError(
-                            "Video parts are not yet supported by Qwen3VLRenderer."
-                        )
-                    elif "text" in item:
-                        em.text(item["text"], is_sampled=False, is_content=True)
+        render_media_content = partial(
+            self._emit_media_content, em, count(1), process_multimodal
+        )
 
         # ── 1. System + tools ───────────────────────────────────────
         first_is_system = messages[0].get("role") == "system"
@@ -504,10 +438,7 @@ class Qwen3VLRenderer(TokenRenderer):
 
         em.finalize()
 
-        return em.rendered(
-            messages,
-            multi_modal_data=merge_mm_data(None, mm_hashes, mm_placeholders, mm_items),
-        )
+        return em.rendered(messages)
 
     def parse_response(
         self,
@@ -606,20 +537,12 @@ class Qwen3VLRenderer(TokenRenderer):
         ):
             return None
 
-        em = BufferedTokenStream(self._tokenizer)
-        # Seed the emitter with the prior turn's tokens so cursor() reports
-        # absolute offsets in the combined sequence. Per-token attribution
-        # for the prior portion is unknown to the bridge (it only has
-        # prev_prompt_ids + prev_completion_ids as raw lists), so seed
-        # all side channels with the "no info" sentinel.
-        em.token_ids = list(previous_ids)
-        em.message_indices = [-1] * len(previous_ids)
-        em.sampled_mask = [False] * len(previous_ids)
-        em.is_content = [False] * len(previous_ids)
+        em = BufferedTokenStream(
+            self._tokenizer,
+            previous_ids,
+            previous_multi_modal_data if process_multimodal else None,
+        )
 
-        new_hashes: dict[str, list[str]] = {}
-        new_placeholders: dict[str, list[PlaceholderRange]] = {}
-        new_items: dict[str, list[dict[str, Any]]] = {}
         # Seed the vision counters from any prior-turn images / videos
         # the bridge was handed via ``previous_multi_modal_data``. The
         # ``add_vision_id`` template numbers placeholders across the
@@ -628,65 +551,14 @@ class Qwen3VLRenderer(TokenRenderer):
         # count from raw token ids, so callers must thread
         # ``previous_multi_modal_data`` through when they want
         # ``add_vision_id`` parity across turns.
-        prev_image_count = 0
-        prev_video_count = 0
+        images_before = 0
         if process_multimodal and previous_multi_modal_data is not None:
-            prev_image_count = len(previous_multi_modal_data.mm_items.get("image", []))
-            prev_video_count = len(previous_multi_modal_data.mm_items.get("video", []))
+            images_before = len(previous_multi_modal_data.mm_items.get("image", []))
         elif not process_multimodal:
-            prev_image_count = previous_ids.count(self._image_pad)
-        vision_counts = {"image": prev_image_count, "video": prev_video_count}
-
-        def emit_image(part: dict[str, Any]) -> None:
-            if process_multimodal:
-                _, out, n, h = self._process_image(part)
-            else:
-                out = h = None
-                n = 1
-            vision_counts["image"] += 1
-            if self.config.add_vision_id:
-                em.text(f"Picture {vision_counts['image']}: ")
-            em.special(self._vision_start)
-            offset = em.cursor()
-            for _ in range(n):
-                em.special(self._image_pad, is_sampled=False, is_content=True)
-            em.special(self._vision_end)
-            if process_multimodal:
-                assert out is not None and h is not None
-                new_hashes.setdefault("image", []).append(h)
-                new_placeholders.setdefault("image", []).append(
-                    PlaceholderRange(offset=offset, length=n)
-                )
-                new_items.setdefault("image", []).append(
-                    {
-                        "pixel_values": out["pixel_values"],
-                        "image_grid_thw": out["image_grid_thw"],
-                    }
-                )
-
-        def render_media_content(content: Any) -> None:
-            if isinstance(content, str):
-                em.text(content, is_sampled=False, is_content=True)
-                return
-            if not isinstance(content, list):
-                em.text(
-                    self._render_text_content(content),
-                    is_sampled=False,
-                    is_content=True,
-                )
-                return
-            for item in content:
-                if isinstance(item, str):
-                    em.text(item, is_sampled=False, is_content=True)
-                elif isinstance(item, dict):
-                    if _is_image_part(item):
-                        emit_image(item)
-                    elif _is_video_part(item):
-                        raise NotImplementedError(
-                            "Video parts are not yet supported by Qwen3VLRenderer."
-                        )
-                    elif "text" in item:
-                        em.text(item["text"], is_sampled=False, is_content=True)
+            images_before = previous_ids.count(self._image_pad)
+        render_media_content = partial(
+            self._emit_media_content, em, count(images_before + 1), process_multimodal
+        )
 
         em.set_msg_idx(-1)
         em.text("\n")
@@ -716,15 +588,56 @@ class Qwen3VLRenderer(TokenRenderer):
         em.text("assistant\n")
         em.finalize()
 
-        return em.rendered(
-            new_messages,
-            multi_modal_data=merge_mm_data(
-                previous_multi_modal_data if process_multimodal else None,
-                new_hashes,
-                new_placeholders,
-                new_items,
-            ),
-        )
+        return em.rendered(new_messages)
+
+    def _emit_image(
+        self,
+        em: BufferedTokenStream,
+        numbers: Iterator[int],
+        process_multimodal: bool,
+        part: dict[str, Any],
+    ) -> None:
+        """The placeholders stand for data of the caller, so they are content."""
+        number = next(numbers)
+        n = 1
+        features = image_hash = None
+        if process_multimodal:
+            _, features, n, image_hash = self._process_image(part)
+        if self.config.add_vision_id:
+            em.text(f"Picture {number}: ")
+        em.special(self._vision_start)
+        for _ in range(n):
+            em.special(self._image_pad, is_content=True)
+        if features is not None and image_hash is not None:
+            item = {k: features[k] for k in ("pixel_values", "image_grid_thw")}
+            em.add_media("image", image_hash, item, tokens=n)
+        em.special(self._vision_end)
+
+    def _emit_media_content(
+        self,
+        em: BufferedTokenStream,
+        numbers: Iterator[int],
+        process_multimodal: bool,
+        content: Any,
+    ) -> None:
+        """Emit the content of a user, system or tool message, with its images."""
+        if not isinstance(content, list):
+            if not isinstance(content, str):
+                content = self._render_text_content(content)
+            em.text(content, is_content=True)
+            return
+        for item in content:
+            if isinstance(item, str):
+                em.text(item, is_content=True)
+            elif isinstance(item, dict):
+                if _is_image_part(item):
+                    self._emit_image(em, numbers, process_multimodal, item)
+                elif _is_video_part(item):
+                    raise NotImplementedError(
+                        "Video parts are not yet supported by Qwen3VLRenderer."
+                    )
+                elif "text" in item:
+                    em.text(item["text"], is_content=True)
 
     def _render_assistant(self, msg: Message, em: BufferedTokenStream) -> None:
         content = self._render_text_content(msg.get("content"))

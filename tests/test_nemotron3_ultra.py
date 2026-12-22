@@ -126,4 +126,13 @@ def test_is_super_name_detection():
     assert not _is_super(_fake_tok("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"))
     # Unknown / local-path checkpoints default to False → low_effort no-op.
     assert not _is_super(_fake_tok("/home/user/local-ckpt"))
+    assert not _is_super(_fake_tok("/home/superuser/nano"))
     assert not _is_super(SimpleNamespace())  # no name_or_path attr
+
+
+def test_is_super_reads_the_template():
+    path = "/checkpoints/run-1"
+    nano = SimpleNamespace(name_or_path=path, chat_template="{{ messages }}")
+    assert not _is_super(nano)
+    tuned = SimpleNamespace(name_or_path=path, chat_template="{% if low_effort %}")
+    assert _is_super(tuned)

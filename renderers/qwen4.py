@@ -33,7 +33,6 @@ from renderers.base import (
     Message,
     MultiModalData,
     ParsedResponse,
-    PlaceholderRange,
     RenderedTokens,
     Tokenizer,
     ToolSpec,
@@ -48,7 +47,7 @@ from renderers.configs import Qwen4RendererConfig
 from renderers.parsing import parse_qwen4
 from renderers.qwen3_vl import _image_hash, _load_pil_image, _store_image
 from renderers.reasoning import prompt_ends_in_reasoning, scan_reasoning
-from renderers.stream import TokenRenderer, TokenStream, merge_mm_data
+from renderers.stream import TokenRenderer, TokenStream
 
 _IM_START = "<|im_start|>"
 _IM_END = "<|im_end|>"
@@ -297,6 +296,35 @@ def _is_user_query(msg: Message) -> bool:
     return msg.get("role") == "user"
 
 
+class _Qwen4Stream(TokenStream):
+    """In ``text``, special tokens stay text. ``control`` writes the real ones."""
+
+    def __init__(
+        self,
+        renderer: Qwen4Renderer,
+        previous_ids: Sequence[int] = (),
+        previous_media: MultiModalData | None = None,
+    ) -> None:
+        super().__init__(
+            renderer._tokenizer,
+            previous_ids,
+            previous_media,
+            encode=renderer._encode_data,
+        )
+        self._encode_control = renderer._encode_special
+
+    def control(
+        self,
+        text: str,
+        msg_idx: int = -1,
+        *,
+        is_sampled: bool = False,
+        is_content: bool = False,
+    ) -> None:
+        ids = self._encode_control(text)
+        self.ids(ids, msg_idx, is_sampled=is_sampled, is_content=is_content)
+
+
 class Qwen4Renderer(TokenRenderer):
     """Deterministic message-to-token renderer for Qwen4 models."""
 
@@ -421,13 +449,62 @@ class Qwen4Renderer(TokenRenderer):
         )
         return pil, out, num_image_tokens, image_hash
 
-    def _emit_generation_prompt(self, emit_special_text) -> None:
-        emit_special_text(
-            f"{_IM_START}assistant\n", -1, is_sampled=False, is_content=False
-        )
-        emit_special_text(_THINK_O, -1, is_sampled=False, is_content=False)
+    def _emit_image(
+        self,
+        out: _Qwen4Stream,
+        process_multimodal: bool,
+        part: dict[str, Any],
+        msg_idx: int,
+        *,
+        is_content: bool,
+    ) -> None:
+        n = 1
+        features = image_hash = None
+        if process_multimodal:
+            _, features, n, image_hash = self._process_image(part)
+        out.special(self._vision_start, msg_idx)
+        out.ids([self._image_pad] * n, msg_idx, is_content=is_content)
+        if features is not None and image_hash is not None:
+            item = {k: features[k] for k in ("pixel_values", "image_grid_thw")}
+            out.add_media("image", image_hash, item, tokens=n)
+        out.special(self._vision_end, msg_idx)
+
+    def _emit_content_items(
+        self,
+        out: _Qwen4Stream,
+        process_multimodal: bool,
+        items: list[_ContentItem],
+        msg_idx: int,
+        *,
+        is_sampled: bool = False,
+    ) -> None:
+        for item in items:
+            if item.kind == "text":
+                out.text(item.text, msg_idx, is_sampled=is_sampled, is_content=True)
+            elif item.kind == "image":
+                assert item.part is not None
+                # The model never samples media, in any role.
+                self._emit_image(
+                    out,
+                    process_multimodal,
+                    item.part,
+                    msg_idx,
+                    is_content=not is_sampled,
+                )
+            elif item.kind == "video":
+                if process_multimodal:
+                    raise NotImplementedError(
+                        "Video parts are not yet supported by Qwen4Renderer."
+                    )
+                out.control(f"{_VISION_START}{_VIDEO_PAD}{_VISION_END}", msg_idx)
+            elif item.kind == "audio":
+                out.control(f"{_AUDIO_START}{_AUDIO_PAD}{_AUDIO_END}", msg_idx)
+
+    def _emit_generation_prompt(self, out: _Qwen4Stream) -> None:
+        out.control(f"{_IM_START}assistant\n")
+        out.control(_THINK_O)
         if self._reasoning_effort == "off":
-            emit_special_text(_THINK_C, -1, is_sampled=False, is_content=False)
+            out.control(_THINK_C)
 
     def render(
         self,
@@ -437,122 +514,26 @@ class Qwen4Renderer(TokenRenderer):
         add_generation_prompt: bool = False,
         process_multimodal: bool = True,
     ) -> RenderedTokens:
-        out = TokenStream(self._tokenizer)
-        mm_hashes: dict[str, list[str]] = {}
-        mm_placeholders: dict[str, list[PlaceholderRange]] = {}
-        mm_items: dict[str, list[dict[str, Any]]] = {}
-
-        def emit_special_text(
-            text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            out.ids(
-                self._encode_special(text),
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=is_content,
-            )
-
-        def emit_data_text(
-            text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            out.ids(
-                self._encode_data(text),
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=is_content,
-            )
-
-        def emit_image(part: dict[str, Any], msg_idx: int, *, is_content: bool) -> None:
-            if process_multimodal:
-                _, features, num_tokens, image_hash = self._process_image(part)
-            else:
-                features = image_hash = None
-                num_tokens = 1
-            out.special(self._vision_start, msg_idx)
-            offset = len(out.token_ids)
-            for _ in range(num_tokens):
-                out.special(self._image_pad, msg_idx, is_content=is_content)
-            out.special(self._vision_end, msg_idx)
-            if process_multimodal:
-                assert features is not None and image_hash is not None
-                mm_hashes.setdefault("image", []).append(image_hash)
-                mm_placeholders.setdefault("image", []).append(
-                    PlaceholderRange(offset=offset, length=num_tokens)
-                )
-                mm_items.setdefault("image", []).append(
-                    {
-                        "pixel_values": features["pixel_values"],
-                        "image_grid_thw": features["image_grid_thw"],
-                    }
-                )
-
-        def emit_content_items(
-            items: list[_ContentItem], msg_idx: int, *, is_sampled: bool
-        ) -> None:
-            for item in items:
-                if item.kind == "text":
-                    if item.text:
-                        emit_data_text(
-                            item.text,
-                            msg_idx,
-                            is_sampled=is_sampled,
-                            is_content=True,
-                        )
-                elif item.kind == "image":
-                    assert item.part is not None
-                    # The model never samples media, in any role.
-                    emit_image(item.part, msg_idx, is_content=not is_sampled)
-                elif item.kind == "video":
-                    if process_multimodal:
-                        raise NotImplementedError(
-                            "Video parts are not yet supported by Qwen4Renderer."
-                        )
-                    emit_special_text(
-                        f"{_VISION_START}{_VIDEO_PAD}{_VISION_END}",
-                        msg_idx,
-                        is_sampled=False,
-                        is_content=False,
-                    )
-                elif item.kind == "audio":
-                    emit_special_text(
-                        f"{_AUDIO_START}{_AUDIO_PAD}{_AUDIO_END}",
-                        msg_idx,
-                        is_sampled=False,
-                        is_content=False,
-                    )
+        out = _Qwen4Stream(self)
 
         # Validate all roles upfront (matching Qwen4ChatEncoder.normalize_messages).
         roles = [_normalize_role(m.get("role")) for m in messages]
         tools_norm = _normalize_tools(tools)
 
         # ── 1. Synthetic leading system turn (reasoning effort + optional tools) ──
-        emit_special_text(
-            f"{_IM_START}system\n", -1, is_sampled=False, is_content=False
-        )
-        emit_data_text(
-            f"Reasoning effort is set to {self._reasoning_effort}.",
-            -1,
-            is_sampled=False,
-            is_content=False,
-        )
+        out.control(f"{_IM_START}system\n")
+        out.text(f"Reasoning effort is set to {self._reasoning_effort}.")
         if tools_norm:
-            emit_special_text("\n\n", -1, is_sampled=False, is_content=False)
-            emit_special_text(_TOOLS_PROSE_1, -1, is_sampled=False, is_content=False)
+            out.control("\n\n")
+            out.control(_TOOLS_PROSE_1)
             for tool in tools_norm:
-                emit_data_text(
-                    json.dumps(tool, ensure_ascii=False),
-                    -1,
-                    is_sampled=False,
-                    is_content=False,
-                )
-                emit_special_text("\n", -1, is_sampled=False, is_content=False)
-            emit_special_text(_TOOLS_PROSE_2, -1, is_sampled=False, is_content=False)
-            emit_special_text(
-                f"{_TOOL_CALL_O}\n", -1, is_sampled=False, is_content=False
-            )
-            emit_data_text(_TOOLS_EXAMPLE_BODY, -1, is_sampled=False, is_content=False)
-            emit_special_text(_TOOL_CALL_C, -1, is_sampled=False, is_content=False)
-        emit_special_text(f"{_IM_END}\n", -1, is_sampled=False, is_content=False)
+                out.text(json.dumps(tool, ensure_ascii=False))
+                out.control("\n")
+            out.control(_TOOLS_PROSE_2)
+            out.control(f"{_TOOL_CALL_O}\n")
+            out.text(_TOOLS_EXAMPLE_BODY)
+            out.control(_TOOL_CALL_C)
+        out.control(f"{_IM_END}\n")
 
         # ── 2. Reasoning history boundary and tool-result render order ────
         last_user = next(
@@ -568,60 +549,37 @@ class Qwen4Renderer(TokenRenderer):
             role = roles[orig_idx]
 
             if role == "system":
-                emit_special_text(
-                    f"{_IM_START}system\n",
-                    orig_idx,
-                    is_sampled=False,
-                    is_content=False,
-                )
-                emit_content_items(
+                out.control(f"{_IM_START}system\n", orig_idx)
+                self._emit_content_items(
+                    out,
+                    process_multimodal,
                     _extract_content_items(msg.get("content")),
                     orig_idx,
-                    is_sampled=False,
                 )
-                emit_special_text(
-                    f"{_IM_END}\n", orig_idx, is_sampled=False, is_content=False
-                )
+                out.control(f"{_IM_END}\n", orig_idx)
 
             elif role == "user":
-                emit_special_text(
-                    f"{_IM_START}user\n",
-                    orig_idx,
-                    is_sampled=False,
-                    is_content=False,
-                )
-                emit_content_items(
+                out.control(f"{_IM_START}user\n", orig_idx)
+                self._emit_content_items(
+                    out,
+                    process_multimodal,
                     _extract_content_items(msg.get("content")),
                     orig_idx,
-                    is_sampled=False,
                 )
-                emit_special_text(
-                    f"{_IM_END}\n", orig_idx, is_sampled=False, is_content=False
-                )
+                out.control(f"{_IM_END}\n", orig_idx)
 
             elif role == "tool":
-                emit_special_text(
-                    f"{_IM_START}tool\n",
-                    orig_idx,
-                    is_sampled=False,
-                    is_content=False,
-                )
-                emit_content_items(
+                out.control(f"{_IM_START}tool\n", orig_idx)
+                self._emit_content_items(
+                    out,
+                    process_multimodal,
                     _extract_content_items(msg.get("content")),
                     orig_idx,
-                    is_sampled=False,
                 )
-                emit_special_text(
-                    f"\n{_IM_END}\n", orig_idx, is_sampled=False, is_content=False
-                )
+                out.control(f"\n{_IM_END}\n", orig_idx)
 
             elif role == "assistant":
-                emit_special_text(
-                    f"{_IM_START}assistant\n",
-                    orig_idx,
-                    is_sampled=False,
-                    is_content=False,
-                )
+                out.control(f"{_IM_START}assistant\n", orig_idx)
                 content_items = _extract_content_items(msg.get("content"))
                 _trim_assistant_content_items(content_items)
 
@@ -632,15 +590,11 @@ class Qwen4Renderer(TokenRenderer):
 
                 # Prefilled <think> (and </think> when thinking is off with empty
                 # reasoning) carry no training loss and are not model-sampled.
-                emit_special_text(
-                    _THINK_O, orig_idx, is_sampled=False, is_content=False
-                )
+                out.control(_THINK_O, orig_idx)
                 if reasoning_text:
-                    emit_data_text(
-                        reasoning_text, orig_idx, is_sampled=True, is_content=True
-                    )
+                    out.text(reasoning_text, orig_idx, is_sampled=True, is_content=True)
                 think_close_sampled = not (thinking_off and not reasoning_text)
-                emit_special_text(
+                out.control(
                     _THINK_C,
                     orig_idx,
                     is_sampled=think_close_sampled,
@@ -648,7 +602,13 @@ class Qwen4Renderer(TokenRenderer):
                 )
 
                 if content_items:
-                    emit_content_items(content_items, orig_idx, is_sampled=True)
+                    self._emit_content_items(
+                        out,
+                        process_multimodal,
+                        content_items,
+                        orig_idx,
+                        is_sampled=True,
+                    )
 
                 for tc in msg.get("tool_calls") or []:
                     name, arguments = _tc_fields(tc)
@@ -665,36 +625,33 @@ class Qwen4Renderer(TokenRenderer):
                             )
                         )
                     body_parts.append("</function>\n")
-                    emit_special_text(
+                    out.control(
                         f"{_TOOL_CALL_O}\n",
                         orig_idx,
                         is_sampled=True,
                         is_content=True,
                     )
-                    emit_data_text(
+                    out.text(
                         "".join(body_parts),
                         orig_idx,
                         is_sampled=True,
                         is_content=True,
                     )
-                    emit_special_text(
+                    out.control(
                         _TOOL_CALL_C,
                         orig_idx,
                         is_sampled=True,
                         is_content=True,
                     )
 
-                emit_special_text(_IM_END, orig_idx, is_sampled=True, is_content=True)
-                emit_special_text("\n", orig_idx, is_sampled=False, is_content=False)
+                out.control(_IM_END, orig_idx, is_sampled=True, is_content=True)
+                out.control("\n", orig_idx)
 
         # ── 4. Generation prompt ──────────────────────────────────────────
         if add_generation_prompt:
-            self._emit_generation_prompt(emit_special_text)
+            self._emit_generation_prompt(out)
 
-        return out.rendered(
-            messages,
-            multi_modal_data=merge_mm_data(None, mm_hashes, mm_placeholders, mm_items),
-        )
+        return out.rendered(messages)
 
     def parse_response(
         self,
@@ -792,86 +749,14 @@ class Qwen4Renderer(TokenRenderer):
         if previous_ids is None:
             return None
 
-        out = TokenStream(self._tokenizer, previous_ids)
-        new_hashes: dict[str, list[str]] = {}
-        new_placeholders: dict[str, list[PlaceholderRange]] = {}
-        new_items: dict[str, list[dict[str, Any]]] = {}
-
-        def emit_special_text(
-            text: str,
-            msg_idx: int,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            out.ids(
-                self._encode_special(text),
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=is_content,
-            )
-
-        def emit_data_text(
-            text: str,
-            msg_idx: int,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            out.ids(
-                self._encode_data(text),
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=is_content,
-            )
-
-        def emit_image(part: dict[str, Any], msg_idx: int) -> None:
-            if process_multimodal:
-                _, features, num_tokens, image_hash = self._process_image(part)
-            else:
-                features = image_hash = None
-                num_tokens = 1
-            out.special(self._vision_start, msg_idx)
-            offset = len(out.token_ids)
-            for _ in range(num_tokens):
-                out.special(self._image_pad, msg_idx, is_content=True)
-            out.special(self._vision_end, msg_idx)
-            if process_multimodal:
-                assert features is not None and image_hash is not None
-                new_hashes.setdefault("image", []).append(image_hash)
-                new_placeholders.setdefault("image", []).append(
-                    PlaceholderRange(offset=offset, length=num_tokens)
-                )
-                new_items.setdefault("image", []).append(
-                    {
-                        "pixel_values": features["pixel_values"],
-                        "image_grid_thw": features["image_grid_thw"],
-                    }
-                )
-
-        def emit_content_items(items: list[_ContentItem], msg_idx: int) -> None:
-            for item in items:
-                if item.kind == "text":
-                    if item.text:
-                        emit_data_text(item.text, msg_idx, is_content=True)
-                elif item.kind == "image":
-                    assert item.part is not None
-                    emit_image(item.part, msg_idx)
-                elif item.kind == "video":
-                    if process_multimodal:
-                        raise NotImplementedError(
-                            "Video parts are not yet supported by Qwen4Renderer."
-                        )
-                    emit_special_text(
-                        f"{_VISION_START}{_VIDEO_PAD}{_VISION_END}", msg_idx
-                    )
-                elif item.kind == "audio":
-                    emit_special_text(
-                        f"{_AUDIO_START}{_AUDIO_PAD}{_AUDIO_END}", msg_idx
-                    )
+        out = _Qwen4Stream(
+            self,
+            previous_ids,
+            previous_multi_modal_data if process_multimodal else None,
+        )
 
         # Trailing newline after the previous assistant's <|im_end|>.
-        emit_special_text("\n", -1)
+        out.control("\n")
 
         for orig_idx in order:
             msg = new_messages[orig_idx]
@@ -881,31 +766,38 @@ class Qwen4Renderer(TokenRenderer):
                 return None
 
             if role == "user":
-                emit_special_text(f"{_IM_START}user\n", orig_idx)
-                emit_content_items(_extract_content_items(msg.get("content")), orig_idx)
-                emit_special_text(f"{_IM_END}\n", orig_idx)
+                out.control(f"{_IM_START}user\n", orig_idx)
+                self._emit_content_items(
+                    out,
+                    process_multimodal,
+                    _extract_content_items(msg.get("content")),
+                    orig_idx,
+                )
+                out.control(f"{_IM_END}\n", orig_idx)
             elif role == "system":
-                emit_special_text(f"{_IM_START}system\n", orig_idx)
-                emit_content_items(_extract_content_items(msg.get("content")), orig_idx)
-                emit_special_text(f"{_IM_END}\n", orig_idx)
+                out.control(f"{_IM_START}system\n", orig_idx)
+                self._emit_content_items(
+                    out,
+                    process_multimodal,
+                    _extract_content_items(msg.get("content")),
+                    orig_idx,
+                )
+                out.control(f"{_IM_END}\n", orig_idx)
             elif role == "tool":
-                emit_special_text(f"{_IM_START}tool\n", orig_idx)
-                emit_content_items(_extract_content_items(msg.get("content")), orig_idx)
-                emit_special_text(f"\n{_IM_END}\n", orig_idx)
+                out.control(f"{_IM_START}tool\n", orig_idx)
+                self._emit_content_items(
+                    out,
+                    process_multimodal,
+                    _extract_content_items(msg.get("content")),
+                    orig_idx,
+                )
+                out.control(f"\n{_IM_END}\n", orig_idx)
             else:
                 return None
 
-        self._emit_generation_prompt(emit_special_text)
+        self._emit_generation_prompt(out)
 
-        return out.rendered(
-            new_messages,
-            multi_modal_data=merge_mm_data(
-                previous_multi_modal_data if process_multimodal else None,
-                new_hashes,
-                new_placeholders,
-                new_items,
-            ),
-        )
+        return out.rendered(new_messages)
 
 
 __all__ = ["Qwen4Renderer"]

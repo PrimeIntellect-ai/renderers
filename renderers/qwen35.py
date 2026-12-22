@@ -23,7 +23,9 @@ path and remain byte-identical to ``apply_chat_template``.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from functools import partial
+from itertools import count
 from typing import Any
 
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
@@ -32,7 +34,6 @@ from renderers.base import (
     Message,
     MultiModalData,
     ParsedResponse,
-    PlaceholderRange,
     RenderedTokens,
     ToolSpec,
     Tokenizer,
@@ -53,7 +54,7 @@ from renderers.qwen3_vl import (
     _load_pil_image,
     _store_image,
 )
-from renderers.stream import TokenRenderer, TokenStream, merge_mm_data
+from renderers.stream import TokenRenderer, TokenStream
 
 # ---------------------------------------------------------------------------
 # Tool system prompt constants (must match the Jinja template exactly)
@@ -250,6 +251,45 @@ class Qwen35Renderer(TokenRenderer):
             for item in content
         )
 
+    def _emit_image(
+        self,
+        out: TokenStream,
+        numbers: Iterator[int],
+        process_multimodal: bool,
+        part: dict[str, Any],
+        msg_idx: int,
+        before: list[tuple[str, bool]],
+    ) -> None:
+        """Emit an image after the text ``before``, which its number may extend.
+
+        The placeholders stand for data of the caller, so they are content.
+        """
+        number = next(numbers)
+        if self.config.add_vision_id:
+            before.append((f"Picture {number}: ", False))
+        n = 1
+        features = image_hash = None
+        if process_multimodal:
+            _, features, n, image_hash = self._process_image(part)
+        out.segments(before, msg_idx)
+        before.clear()
+        out.special(self._vision_start, msg_idx)
+        out.ids([self._image_pad] * n, msg_idx, is_content=True)
+        if features is not None and image_hash is not None:
+            item = {k: features[k] for k in ("pixel_values", "image_grid_thw")}
+            out.add_media("image", image_hash, item, tokens=n)
+        out.special(self._vision_end, msg_idx)
+
+    def _emit_user_with_media(
+        self, out: TokenStream, content: list[Any], msg_idx: int, *, emit_image
+    ) -> None:
+        out.special(self._im_start, msg_idx)
+        self._emit_media_content(
+            out, "user\n", content, "", msg_idx, emit_image=emit_image
+        )
+        out.special(self._im_end, msg_idx)
+        out.text("\n", msg_idx)
+
     def _emit_media_content(
         self,
         out: TokenStream,
@@ -416,69 +456,13 @@ class Qwen35Renderer(TokenRenderer):
             raise ValueError("No messages provided.")
 
         out = TokenStream(self._tokenizer)
-        mm_hashes: dict[str, list[str]] = {}
-        mm_placeholders: dict[str, list[PlaceholderRange]] = {}
-        mm_items: dict[str, list[dict[str, Any]]] = {}
         # 1-indexed counters for ``add_vision_id`` (mirrors the Jinja's
         # ``image_count`` / ``video_count`` namespaces). Increment only
         # in the main message loop — the template renders the system
         # message with ``do_vision_count=False`` and would raise on
         # vision in system content anyway, so the renderer's
         # ``emit_image`` is only reached from user / tool emission paths.
-        vision_counts = {"image": 0, "video": 0}
-
-        def emit_image(
-            part: dict[str, Any], msg_idx: int, before: list[tuple[str, bool]]
-        ) -> None:
-            # Image placeholders only appear in user / tool messages; the
-            # model never samples them. Pin is_sampled=False here so
-            # callers don't need to thread the flag through. The
-            # ``<|image_pad|>`` placeholders represent caller-provided
-            # image data, so they ARE body content (is_content=True);
-            # the surrounding ``<|vision_start|>`` / ``<|vision_end|>``
-            # specials are template scaffold.
-            if process_multimodal:
-                _, features, n, h = self._process_image(part)
-            else:
-                features = h = None
-                n = 1
-            vision_counts["image"] += 1
-            if self.config.add_vision_id:
-                before.append((f"Picture {vision_counts['image']}: ", False))
-            out.segments(before, msg_idx)
-            before.clear()
-            out.special(self._vision_start, msg_idx)
-            offset = len(out.token_ids)
-            for _ in range(n):
-                out.special(self._image_pad, msg_idx, is_content=True)
-            out.special(self._vision_end, msg_idx)
-            if process_multimodal:
-                assert features is not None and h is not None
-                mm_hashes.setdefault("image", []).append(h)
-                mm_placeholders.setdefault("image", []).append(
-                    PlaceholderRange(offset=offset, length=n)
-                )
-                mm_items.setdefault("image", []).append(
-                    {
-                        "pixel_values": features["pixel_values"],
-                        "image_grid_thw": features["image_grid_thw"],
-                    }
-                )
-
-        def emit_user_with_media(content: list[Any], msg_idx: int) -> None:
-            # Every token in a user message is conversation history that
-            # the model never samples at inference.
-            out.special(self._im_start, msg_idx)
-            self._emit_media_content(
-                out,
-                "user\n",
-                content,
-                "",
-                msg_idx,
-                emit_image=emit_image,
-            )
-            out.special(self._im_end, msg_idx)
-            out.text("\n", msg_idx)
+        emit_image = partial(self._emit_image, out, count(1), process_multimodal)
 
         # ── 1. System message + optional tools ──────────────────────
         first_is_system = messages[0].get("role") == "system"
@@ -556,7 +540,9 @@ class Qwen35Renderer(TokenRenderer):
             elif role == "user":
                 raw_content = msg.get("content")
                 if self._content_has_media(raw_content):
-                    emit_user_with_media(raw_content, i)
+                    self._emit_user_with_media(
+                        out, raw_content, i, emit_image=emit_image
+                    )
                 else:
                     out.special(self._im_start, i)
                     user_segments: list[tuple[str, bool]] = [("user\n", False)]
@@ -599,10 +585,7 @@ class Qwen35Renderer(TokenRenderer):
         if add_generation_prompt:
             out.ids(self._generation_prompt_ids())
 
-        return out.rendered(
-            messages,
-            multi_modal_data=merge_mm_data(None, mm_hashes, mm_placeholders, mm_items),
-        )
+        return out.rendered(messages)
 
     def parse_response(
         self,
@@ -696,67 +679,23 @@ class Qwen35Renderer(TokenRenderer):
 
         # Seed combined-token list with prior turn so placeholder offsets
         # are absolute in the bridged sequence.
-        out = TokenStream(self._tokenizer, previous_ids)
-        new_hashes: dict[str, list[str]] = {}
-        new_placeholders: dict[str, list[PlaceholderRange]] = {}
-        new_items: dict[str, list[dict[str, Any]]] = {}
+        out = TokenStream(
+            self._tokenizer,
+            previous_ids,
+            previous_multi_modal_data if process_multimodal else None,
+        )
         # Seed the ``add_vision_id`` counters from prior-turn images / videos
         # so the bridged turn's first placeholder gets ``Picture {prev+1}``.
         # Bridges can't recover the count from raw token ids, so callers
         # must thread ``previous_multi_modal_data`` through to keep
         # ``add_vision_id`` parity across turns.
-        prev_image_count = 0
-        prev_video_count = 0
+        images_before = 0
         if process_multimodal and previous_multi_modal_data is not None:
-            prev_image_count = len(previous_multi_modal_data.mm_items.get("image", []))
-            prev_video_count = len(previous_multi_modal_data.mm_items.get("video", []))
+            images_before = len(previous_multi_modal_data.mm_items.get("image", []))
         elif not process_multimodal:
-            prev_image_count = previous_ids.count(self._image_pad)
-        vision_counts = {"image": prev_image_count, "video": prev_video_count}
-
-        def emit_image(
-            part: dict[str, Any], msg_idx: int, before: list[tuple[str, bool]]
-        ) -> None:
-            if process_multimodal:
-                _, features, n, h = self._process_image(part)
-            else:
-                features = h = None
-                n = 1
-            vision_counts["image"] += 1
-            if self.config.add_vision_id:
-                before.append((f"Picture {vision_counts['image']}: ", False))
-            out.segments(before, msg_idx)
-            before.clear()
-            out.special(self._vision_start, msg_idx)
-            offset = len(out.token_ids)
-            for _ in range(n):
-                out.special(self._image_pad, msg_idx, is_content=True)
-            out.special(self._vision_end, msg_idx)
-            if process_multimodal:
-                assert features is not None and h is not None
-                new_hashes.setdefault("image", []).append(h)
-                new_placeholders.setdefault("image", []).append(
-                    PlaceholderRange(offset=offset, length=n)
-                )
-                new_items.setdefault("image", []).append(
-                    {
-                        "pixel_values": features["pixel_values"],
-                        "image_grid_thw": features["image_grid_thw"],
-                    }
-                )
-
-        def emit_user_with_media(content: list[Any], msg_idx: int) -> None:
-            out.special(self._im_start, msg_idx)
-            self._emit_media_content(
-                out,
-                "user\n",
-                content,
-                "",
-                msg_idx,
-                emit_image=emit_image,
-            )
-            out.special(self._im_end, msg_idx)
-            out.text("\n", msg_idx)
+            images_before = previous_ids.count(self._image_pad)
+        numbers = count(images_before + 1)
+        emit_image = partial(self._emit_image, out, numbers, process_multimodal)
 
         # Trailing ``\n`` after ``<|im_end|>`` — ``render()`` emits it as
         # part of the prior turn, but vLLM stops on ``<|im_end|>`` so the
@@ -769,7 +708,9 @@ class Qwen35Renderer(TokenRenderer):
             content = self._render_content(raw_content).strip()
             if role == "user":
                 if self._content_has_media(raw_content):
-                    emit_user_with_media(raw_content, i)
+                    self._emit_user_with_media(
+                        out, raw_content, i, emit_image=emit_image
+                    )
                 else:
                     out.special(self._im_start, i)
                     user_segments: list[tuple[str, bool]] = [("user\n", False)]
@@ -795,15 +736,7 @@ class Qwen35Renderer(TokenRenderer):
         out.sampled_mask.extend([False] * len(prompt_ids))
         out.is_content.extend([False] * len(prompt_ids))
 
-        return out.rendered(
-            new_messages,
-            multi_modal_data=merge_mm_data(
-                previous_multi_modal_data if process_multimodal else None,
-                new_hashes,
-                new_placeholders,
-                new_items,
-            ),
-        )
+        return out.rendered(new_messages)
 
     # ------------------------------------------------------------------
     # Assistant message rendering

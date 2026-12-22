@@ -519,18 +519,16 @@ class Gemma4Renderer(TokenRenderer):
                 is_content=True,
             )
         else:
+            quote = _ESCAPE if isinstance(response, str) else ""
+            value = response if quote else _format_argument(response, escape_keys=False)
             em.text(
-                f"response:{name}{{value:",
+                f"response:{name}{{value:{quote}",
                 is_sampled=assistant_body,
                 is_content=assistant_body,
             )
+            em.text(value, is_sampled=assistant_body, is_content=True)
             em.text(
-                _format_argument(response, escape_keys=False),
-                is_sampled=assistant_body,
-                is_content=True,
-            )
-            em.text(
-                "}",
+                f"{quote}}}",
                 is_sampled=assistant_body,
                 is_content=assistant_body,
             )

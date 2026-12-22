@@ -80,7 +80,7 @@ def test_content_with_images_is_trimmed_as_a_whole(add_vision_id):
     ]
     config = Qwen35RendererConfig(add_vision_id=add_vision_id)
     renderer = create_renderer(tokenizer, config)
-    rendered = renderer.render(messages, process_multimodal=False)
+    rendered = renderer.render(messages)
     expected = tokenizer.apply_chat_template(
         messages, tokenize=False, add_vision_id=add_vision_id
     )

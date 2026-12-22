@@ -20,7 +20,6 @@ from typing import Any
 
 from renderers.base import (
     Message,
-    MultiModalData,
     ParsedResponse,
     RenderedTokens,
     Tokenizer,
@@ -893,17 +892,11 @@ class GLM53FlashRenderer(GLM53Renderer):
 
     GLM-5.3 Flash shares GLM-5.3's text template and adds images: the template
     renders each image part of a system, user or tool message as
-    ``<|begin_of_image|><|image|><|end_of_image|>``.
-
-    Renders the logical prompt (``process_multimodal=False``): one ``<|image|>``
-    per image, which the inference engine expands to the image's token count
-    from the raw image. Rendering with expanded placeholders and processed
-    pixels (``process_multimodal=True``) is not implemented yet. Video and
-    audio are not supported.
+    ``<|begin_of_image|><|image|><|end_of_image|>``. Video and audio are not
+    supported.
     """
 
     _config_cls = GLM53FlashRendererConfig
-    supports_process_multimodal = True
 
     def __init__(
         self,
@@ -920,7 +913,7 @@ class GLM53FlashRenderer(GLM53Renderer):
         return {self._image: 1}
 
     @staticmethod
-    def _validate_media(messages: list[Message], *, process_multimodal: bool) -> None:
+    def _validate_media(messages: list[Message]) -> None:
         for message in messages:
             contents = (
                 _tool_contents(message.get("content"))
@@ -932,15 +925,11 @@ class GLM53FlashRenderer(GLM53Renderer):
                     continue
                 for item in content:
                     GLM53FlashRenderer._validate_media_part(
-                        item,
-                        role=message.get("role"),
-                        process_multimodal=process_multimodal,
+                        item, role=message.get("role")
                     )
 
     @staticmethod
-    def _validate_media_part(
-        item: Any, *, role: str | None, process_multimodal: bool
-    ) -> None:
+    def _validate_media_part(item: Any, *, role: str | None) -> None:
         if not isinstance(item, dict):
             return
         kind = item.get("type")
@@ -953,25 +942,6 @@ class GLM53FlashRenderer(GLM53Renderer):
                 raise NotImplementedError(
                     f"GLM53FlashRenderer does not support images in {role!r} messages"
                 )
-            if process_multimodal:
-                raise NotImplementedError(
-                    "GLM53FlashRenderer renders images only with "
-                    "process_multimodal=False (one placeholder per image)"
-                )
-
-    def messages_in_prompt_order(self, messages: list[Message]) -> list[Message]:
-        """Order raw-media inputs like the full render's tool-result blocks."""
-        self._validate_media(messages, process_multimodal=False)
-        ordered: list[Message] = []
-        for i, message in enumerate(messages):
-            if message.get("role") != "tool":
-                ordered.append(message)
-            elif i == 0 or messages[i - 1].get("role") != "tool":
-                for j, content in self._tool_results(messages, i):
-                    result = messages[j].copy()
-                    result["content"] = content
-                    ordered.append(result)
-        return ordered
 
     def _emit_body(self, out: TokenStream, content: Any, msg_idx: int) -> None:
         if not isinstance(content, list):
@@ -993,7 +963,7 @@ class GLM53FlashRenderer(GLM53Renderer):
                 # content); the markers around it are template scaffolding.
                 out.special(self._begin_of_image, msg_idx)
                 out.special(self._image, msg_idx, is_content=True)
-                out.add_placeholder("image", item)
+                out.add_media("image", item)
                 out.special(self._end_of_image, msg_idx)
         out.text(text, msg_idx, is_content=True)
 
@@ -1003,9 +973,8 @@ class GLM53FlashRenderer(GLM53Renderer):
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
-        process_multimodal: bool = True,
     ) -> RenderedTokens:
-        self._validate_media(messages, process_multimodal=process_multimodal)
+        self._validate_media(messages)
         return super().render(
             messages, tools=tools, add_generation_prompt=add_generation_prompt
         )
@@ -1018,12 +987,8 @@ class GLM53FlashRenderer(GLM53Renderer):
         *,
         tools: list[ToolSpec] | None = None,
         previous_tool_call_ids: Sequence[str] | None = None,
-        previous_multi_modal_data: MultiModalData | None = None,
-        process_multimodal: bool = True,
     ) -> RenderedTokens | None:
-        self._validate_media(new_messages, process_multimodal=process_multimodal)
-        # Logical prompts carry no processed image data, so nothing from
-        # ``previous_multi_modal_data`` needs carrying forward.
+        self._validate_media(new_messages)
         return super().bridge_to_next_turn(
             previous_prompt_ids,
             previous_completion_ids,

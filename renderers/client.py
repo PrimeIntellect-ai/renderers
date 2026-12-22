@@ -22,13 +22,13 @@ import numpy as np
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 
 from renderers.base import (
+    MediaPlaceholder,
     Message,
-    MultiModalData,
     RenderedTokens,
     Renderer,
     ToolCallParseStatus,
     ToolSpec,
-    _require_transformers,
+    is_multimodal,
 )
 
 _request_logger = logging.getLogger("renderers.client")
@@ -576,7 +576,6 @@ async def generate(
     messages: list[Message],
     model: str,
     prompt_ids: list[int] | None = None,
-    multi_modal_data: MultiModalData | None = None,
     prompt_attribution: RenderedTokens | None = None,
     tools: list[ToolSpec] | None = None,
     sampling_params: dict[str, Any] | None = None,
@@ -584,7 +583,6 @@ async def generate(
     priority: int | None = None,
     extra_headers: dict[str, str] | None = None,
     max_prompt_len: int | None = None,
-    process_multimodal: bool = True,
 ) -> dict[str, Any]:
     """Tokenize messages, call vLLM /inference/v1/generate, parse the response.
 
@@ -597,23 +595,18 @@ async def generate(
     ``extra_args.prl_compact_logprobs=False`` to use native JSON. Servers without
     the extension can still return native JSON. Sampled-only requests keep the
     native path by default.
-    Pass
-    ``prompt_ids`` to skip rendering and use a prebuilt token sequence —
-    pair it with ``multi_modal_data`` when the prebuilt prompt has image /
-    video placeholders that need engine-side mm payload, and with
-    ``prompt_attribution`` (a :class:`RenderedTokens` whose ``token_ids``
-    match the passed-in ``prompt_ids``) to carry the renderer's per-token
-    attribution (``is_content`` / ``sampled_mask`` / ``message_indices`` /
-    ``message_roles``) into the result without re-rendering.
 
-    For multimodal renderers (e.g. ``Qwen3VLRenderer``), the call goes
-    through ``renderer.render(...)`` to recover the ``multi_modal_data``
-    sidecar, then serializes it to vLLM's ``features`` schema (mm_hashes,
-    mm_placeholders, kwargs_data) before POSTing. The serializer imports
-    ``vllm.*`` lazily so text-only consumers never pay for the import.
-    With ``process_multimodal=False``, rendering skips image processing and
-    the request carries ``content_parts`` with ``return_token_ids=true``;
-    vLLM returns the expanded prompt and multimodal placeholder ranges.
+    Pass ``prompt_ids`` to skip rendering and use a prebuilt token sequence.
+    Pair it with ``prompt_attribution`` (a :class:`RenderedTokens` whose
+    ``token_ids`` match the passed-in ``prompt_ids``) to carry the renderer's
+    per-token attribution (``is_content`` / ``sampled_mask`` /
+    ``message_indices`` / ``message_roles``) into the result without
+    re-rendering. ``messages`` still has to contain the images of the prompt.
+
+    vLLM processes images, audio and videos. The request has them as
+    ``content_parts``, in the order of their tokens in the prompt. vLLM returns
+    the prompt with as many tokens for each as the model needs, and where
+    those are.
 
     ``max_prompt_len`` controls the pre-flight overflow check. When the
     rendered prompt is strictly longer than the cap, the request is never
@@ -624,18 +617,18 @@ async def generate(
     cache a ``None`` cap and the pre-flight silently disables. Engine 4xx
     that still slip through propagate raw — converting them into a domain
     error is the calling client's job (its error shape is engine-specific).
-    Calls with ``process_multimodal=False`` skip this pre-flight because only
-    vLLM knows the expanded prompt length.
+    Only vLLM knows the length of a prompt with images. The pre-flight counts
+    one token for each, so such a prompt can pass and still be too long.
 
     Returns a dict with: request_id, prompt_ids, renderer_prompt_ids,
     mm_placeholders, completion_ids, completion_logprobs, content,
     reasoning_content, tool_calls, finish_reason, routed_experts,
-    sampler_support, weight_versions, multi_modal_data, prompt_attribution.
+    sampler_support, weight_versions, prompt_attribution.
     ``completion_logprobs`` is a float32 numpy array, one value per completion
     token: vLLM samples in float32, so the packed form decodes without a copy
     and the JSON forms narrow losslessly.
-    ``renderer_prompt_ids`` is the unexpanded logical prompt when
-    ``process_multimodal=False`` and ``None`` otherwise. ``weight_versions``
+    ``renderer_prompt_ids`` is the prompt as rendered if it has images, audio
+    or videos, and ``None`` otherwise. ``weight_versions``
     is vLLM's (>= 0.32) list of ``{version, start, end}`` spans over
     completion-token indexes, or ``None`` when the engine labels none.
 
@@ -651,60 +644,43 @@ async def generate(
     the prompt — either the one this call computed via
     ``renderer.render(...)`` or the one the caller threaded in alongside
     ``prompt_ids``. Carries ``token_ids``, ``message_indices``,
-    ``sampled_mask``, ``is_content``, ``message_roles``, and
-    ``multi_modal_data``, so downstream consumers (verifiers
-    ``RendererClient`` → prime-rl) can build per-token loss masks
+    ``sampled_mask``, ``is_content`` and ``message_roles``, so downstream
+    consumers (verifiers ``TrainClient`` → prime-rl) can build loss masks
     (``content_mask_for_roles({"tool"})`` for SFT-on-tool-body,
     ``sampled_mask`` for RL trainable spans) without a second render
     pass. ``None`` when the caller passed pre-built ``prompt_ids``
     without attribution.
     """
-    if not process_multimodal and not getattr(
-        renderer, "supports_process_multimodal", False
-    ):
+    if not is_multimodal(renderer) and _has_media(messages):
         raise NotImplementedError(
-            f"{type(renderer).__name__} does not support process_multimodal=False"
+            f"{type(renderer).__name__} does not support images, audio or videos"
         )
 
-    def _prepare():
-        if prompt_ids is not None:
-            # Caller-supplied prompt; if they also gave us pre-computed
-            # attribution (e.g. the bridge path in verifiers), thread it
-            # through unchanged.
-            return (
-                list(prompt_ids),
-                renderer.get_stop_token_ids(),
-                multi_modal_data,
-                prompt_attribution,
-            )
-        render_kwargs: dict[str, Any] = {}
-        if not process_multimodal:
-            render_kwargs["process_multimodal"] = False
-        rendered = renderer.render(
-            messages,
-            tools=tools,
-            add_generation_prompt=True,
-            **render_kwargs,
+    # Only a render knows the order of the media. Some templates sort tool results.
+    media: list[MediaPlaceholder] = []
+    if prompt_ids is None:
+        prompt_attribution = renderer.render(
+            messages, tools=tools, add_generation_prompt=True
         )
-        return (
-            rendered.token_ids,
-            renderer.get_stop_token_ids(),
-            rendered.multi_modal_data,
-            rendered,
+        prompt_ids = prompt_attribution.token_ids
+        media = prompt_attribution.media
+    elif is_multimodal(renderer) and any(
+        isinstance(message.get("content"), list) for message in messages
+    ):
+        # ``prompt_attribution`` lists only the new media if it is from a bridge.
+        media = renderer.render(messages, tools=tools).media
+    content_parts = [_content_part(placeholder) for placeholder in media]
+    prompt_ids = list(prompt_ids)
+
+    if max_prompt_len is None:
+        max_prompt_len = await _resolve_max_prompt_len(client, model)
+    if max_prompt_len is not None and len(prompt_ids) > max_prompt_len:
+        raise OverlongPromptError(
+            prompt_len=len(prompt_ids), max_prompt_len=max_prompt_len
         )
-
-    prompt_ids, stop_token_ids, mm_data, prompt_attr = _prepare()
-
-    if process_multimodal:
-        if max_prompt_len is None:
-            max_prompt_len = await _resolve_max_prompt_len(client, model)
-        if max_prompt_len is not None and len(prompt_ids) > max_prompt_len:
-            raise OverlongPromptError(
-                prompt_len=len(prompt_ids), max_prompt_len=max_prompt_len
-            )
 
     sp: dict[str, Any] = dict(sampling_params or {})
-    sp["stop_token_ids"] = stop_token_ids
+    sp["stop_token_ids"] = renderer.get_stop_token_ids()
     requested_logprobs = sp.get("logprobs")
     head_size = (
         requested_logprobs
@@ -724,19 +700,9 @@ async def generate(
         "token_ids": prompt_ids,
         "sampling_params": sp,
     }
-    content_parts = (
-        _content_parts(messages, renderer=renderer) if not process_multimodal else None
-    )
-    features = (
-        _build_mm_features(renderer, mm_data)
-        if process_multimodal and mm_data and not mm_data.is_empty()
-        else None
-    )
     if content_parts:
         body["content_parts"] = content_parts
         body["return_token_ids"] = True
-    if features is not None:
-        body["features"] = features
     if cache_salt is not None:
         body["cache_salt"] = cache_salt
     if priority is not None:
@@ -767,12 +733,12 @@ async def generate(
     effective_prompt_ids = data.get("prompt_token_ids")
     if content_parts and not isinstance(effective_prompt_ids, list):
         raise MalformedGenerateResponseError(
-            "Engine response must include prompt_token_ids when process_multimodal=False."
+            "Engine response must include prompt_token_ids for a prompt with media."
         )
     mm_placeholders = data.get("mm_placeholders")
     if content_parts and not isinstance(mm_placeholders, dict):
         raise MalformedGenerateResponseError(
-            "Engine response must include mm_placeholders when process_multimodal=False."
+            "Engine response must include mm_placeholders for a prompt with media."
         )
 
     sampler_support = None
@@ -839,10 +805,6 @@ async def generate(
         "reasoning_complete": parsed.reasoning_complete,
         "routed_experts": routed_experts,
         "weight_versions": choice.get("weight_versions"),
-        # The mm sidecar consumed on the request side, surfaced back so
-        # callers can persist it on the trajectory step for downstream
-        # multi-turn bridging and training-sample construction.
-        "multi_modal_data": mm_data,
         # The renderer's per-token attribution for the prompt — either
         # the RenderedTokens computed here via renderer.render(...) or
         # the one threaded in by the caller alongside prompt_ids (the
@@ -850,19 +812,14 @@ async def generate(
         # RendererClient → prime-rl) build SFT-on-tool-body and other
         # selective loss masks without a second render pass. ``None``
         # when the caller passed prompt_ids without attribution.
-        "prompt_attribution": prompt_attr,
+        "prompt_attribution": prompt_attribution,
     }
 
 
-_MEDIA_URL_TYPES = {
-    "image": "image_url",
-    "image_url": "image_url",
-    "input_image": "image_url",
-    "audio": "audio_url",
-    "audio_url": "audio_url",
-    "input_audio": "audio_url",
-    "video": "video_url",
-    "video_url": "video_url",
+_MEDIA_TYPES = {
+    *("image", "image_url", "input_image"),
+    *("audio", "audio_url", "input_audio"),
+    *("video", "video_url"),
 }
 
 
@@ -882,289 +839,23 @@ def _media_url(source: Any) -> Any:
     return source.get("url")
 
 
-def _content_parts(
-    messages: list[Message], *, renderer: Renderer
-) -> list[dict[str, Any]]:
-    """Flatten raw media in prompt order for vLLM's token generate endpoint."""
-    # Some templates reorder tool results. Use the same order for raw media,
-    # including when the caller supplies a prebuilt prompt and skips rendering.
-    order_messages = getattr(renderer, "messages_in_prompt_order", None)
-    if order_messages is not None:
-        messages = order_messages(messages)
-    parts: list[dict[str, Any]] = []
-    for message in messages:
-        content = message.get("content")
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if not isinstance(part, Mapping):
-                continue
-            part_type = part.get("type")
-            if part_type is None:
-                part_type = next(
-                    (key for key in _MEDIA_URL_TYPES if part.get(key)), None
-                )
-            if not isinstance(part_type, str) or part_type not in _MEDIA_URL_TYPES:
-                continue
-            source = part.get(part_type)
-            if source is None:
-                source = part.get(_MEDIA_URL_TYPES[part_type]) or part.get("url")
-            url = _media_url(source)
-            if not isinstance(url, str) or not url:
-                raise ValueError(f"{part_type} content part is missing a URL")
-            parts.append({"type": _MEDIA_URL_TYPES[part_type], "url": url})
-    return parts
-
-
-def _build_mm_features(
-    renderer: Renderer,
-    mm_data: MultiModalData,
-) -> dict[str, Any] | None:
-    """Serialize ``MultiModalData`` to vLLM's ``/inference/v1/generate`` features payload.
-
-    vLLM's ``MultiModalFeatures`` carries three things: hashes (for cache
-    lookup), placeholder positions (so the engine knows where in the
-    token stream each item lives), and per-item ``MultiModalKwargsItem``
-    base64-encoded. The encoding requires vLLM-side type info — what
-    fields belong to each modality, how they batch — and is currently
-    model-family specific. For now we dispatch on the renderer class;
-    extend the dispatch table as more multimodal renderers land.
-
-    NOTE — future engine pluggability: this encoder is vLLM-specific
-    (uses ``vllm.multimodal.inputs.MultiModalKwargsItems``,
-    ``vllm.entrypoints.scale_out.token_in_token_out.mm_serde.encode_mm_kwargs_item``, and
-    ``_create_qwen2vl_field_factory``). When a second inference engine
-    arrives (SGLang, MAX, ...) the renderer client should be parameterized
-    on engine: either (a) move the encoder onto the renderer as
-    ``encode_mm_for_<engine>(mm_data)`` methods, or (b) accept an
-    ``Encoder`` strategy at the ``generate(...)`` call site. The data type
-    (``MultiModalData``) is already framework-agnostic and does not need
-    to change. Don't pre-build the abstraction with one engine in tree.
-    """
-    from renderers.gemma4 import Gemma4Renderer
-    from renderers.nemotron3 import Nemotron35Renderer
-    from renderers.qwen3_vl import Qwen3VLRenderer
-    from renderers.qwen35 import Qwen35Renderer
-    from renderers.qwen4 import Qwen4Renderer
-
-    renderer_cls = type(renderer)
-
-    # Qwen3-VL and Qwen3.5 both ship ``pixel_values`` + ``image_grid_thw``
-    # via the shared Qwen2-VL field factory. ``spatial_merge_size=2`` is
-    # the family default and matches every Qwen-VL processor in tree.
-    if issubclass(renderer_cls, (Qwen3VLRenderer, Qwen35Renderer, Qwen4Renderer)):
-        return _build_qwen_vl_features(mm_data, spatial_merge_size=2)
-    if issubclass(renderer_cls, Gemma4Renderer):
-        return _build_gemma4_features(mm_data)
-    if issubclass(renderer_cls, Nemotron35Renderer):
-        return _build_nemotron35_features(mm_data)
-
-    raise NotImplementedError(
-        f"Multimodal serialization not implemented for {renderer_cls.__name__}. "
-        "Add a dispatch branch in renderers.client._build_mm_features."
+def _has_media(messages: list[Message]) -> bool:
+    return any(
+        part.get("type") in _MEDIA_TYPES
+        or (part.get("type") is None and any(part.get(key) for key in _MEDIA_TYPES))
+        for message in messages
+        if isinstance(content := message.get("content"), list)
+        for part in content
+        if isinstance(part, Mapping)
     )
 
 
-def _build_nemotron35_features(mm_data: MultiModalData) -> dict[str, Any]:
-    """Encode dynamic-resolution Nemotron image inputs for vLLM."""
-    _require_transformers("Encoding Nemotron 3.5 multimodal features for vLLM")
-    try:
-        import torch
-        from transformers.feature_extraction_utils import BatchFeature
-        from vllm.entrypoints.scale_out.token_in_token_out.mm_serde import (
-            encode_mm_kwargs_item,
-        )
-        from vllm.multimodal.inputs import (
-            MultiModalFieldConfig,
-            MultiModalKwargsItems,
-        )
-    except ImportError as exc:
-        raise RuntimeError(
-            "Nemotron 3.5 multimodal generate requires vLLM and torch."
-        ) from exc
-
-    out: dict[str, Any] = {
-        "mm_hashes": {},
-        "mm_placeholders": {},
-        "kwargs_data": {},
-    }
-    image_items = mm_data.mm_items.get("image") or []
-    if image_items:
-        pixel_values_flat = []
-        imgs_sizes = []
-        num_tokens_per_image = []
-        for item in image_items:
-            pixel_values = torch.as_tensor(item["pixel_values"])
-            if pixel_values.ndim != 4 or pixel_values.shape[0] != 1:
-                raise ValueError(
-                    "Each Nemotron pixel_values item must have shape (1, C, H, W)."
-                )
-            sizes = item["imgs_sizes"]
-            token_counts = item["num_tokens"]
-            if not (len(sizes) == len(token_counts) == 1):
-                raise ValueError(
-                    "Each Nemotron image item must contain one size and token count."
-                )
-            pixel_values_flat.append(pixel_values[0])
-            imgs_sizes.append(tuple(int(value) for value in sizes[0]))
-            num_tokens_per_image.append(int(token_counts[0]))
-
-        hf_inputs = BatchFeature(
-            data={
-                "pixel_values_flat": pixel_values_flat,
-                "imgs_sizes": imgs_sizes,
-                "num_tokens_per_image": num_tokens_per_image,
-            }
-        )
-        field_config = {
-            "pixel_values_flat": MultiModalFieldConfig.batched("image"),
-            "num_tokens_per_image": MultiModalFieldConfig.batched(
-                "image", keep_on_cpu=True
-            ),
-            "imgs_sizes": MultiModalFieldConfig.batched("image", keep_on_cpu=True),
-        }
-        kwargs_items = MultiModalKwargsItems.from_hf_inputs(hf_inputs, field_config)
-        out["kwargs_data"]["image"] = [
-            encode_mm_kwargs_item(item) for item in kwargs_items["image"]
-        ]
-        out["mm_hashes"]["image"] = list(mm_data.mm_hashes.get("image") or [])
-        out["mm_placeholders"]["image"] = [
-            {"offset": placeholder.offset, "length": placeholder.length}
-            for placeholder in mm_data.mm_placeholders.get("image") or []
-        ]
-
-    if not any(out["kwargs_data"].values()):
-        out["kwargs_data"] = None
-    return out
-
-
-def _build_gemma4_features(mm_data: MultiModalData) -> dict[str, Any]:
-    """vLLM features payload for Gemma 4 image inputs.
-
-    Hugging Face names the position field ``image_position_ids`` while
-    vLLM's Gemma 4 processor schema calls it ``pixel_position_ids``. Keep
-    renderer output faithful to the HF processor and translate at this
-    engine-specific boundary.
-    """
-    _require_transformers("Encoding Gemma 4 multimodal features for vLLM")
-    try:
-        import torch
-        from transformers.feature_extraction_utils import BatchFeature
-        from vllm.entrypoints.scale_out.token_in_token_out.mm_serde import (
-            encode_mm_kwargs_item,
-        )
-        from vllm.multimodal.inputs import (
-            MultiModalFieldConfig,
-            MultiModalKwargsItems,
-        )
-    except ImportError as exc:
-        raise RuntimeError(
-            "Gemma 4 multimodal generate via /inference/v1/generate requires "
-            "a vLLM release with Gemma 4 support and `torch`."
-        ) from exc
-
-    out: dict[str, Any] = {
-        "mm_hashes": {},
-        "mm_placeholders": {},
-        "kwargs_data": {},
-    }
-    image_items = mm_data.mm_items.get("image") or []
-    if image_items:
-        pixel_values = torch.cat(
-            [torch.as_tensor(item["pixel_values"]) for item in image_items], dim=0
-        )
-        pixel_position_ids = torch.cat(
-            [torch.as_tensor(item["image_position_ids"]) for item in image_items],
-            dim=0,
-        )
-        hf_inputs = BatchFeature(
-            data={
-                "pixel_values": pixel_values,
-                "pixel_position_ids": pixel_position_ids,
-            }
-        )
-        field_config = {
-            "pixel_values": MultiModalFieldConfig.batched("image"),
-            "pixel_position_ids": MultiModalFieldConfig.batched("image"),
-        }
-        kwargs_items = MultiModalKwargsItems.from_hf_inputs(hf_inputs, field_config)
-        out["kwargs_data"]["image"] = [
-            encode_mm_kwargs_item(item) for item in kwargs_items["image"]
-        ]
-        out["mm_hashes"]["image"] = list(mm_data.mm_hashes.get("image") or [])
-        out["mm_placeholders"]["image"] = [
-            {"offset": placeholder.offset, "length": placeholder.length}
-            for placeholder in mm_data.mm_placeholders.get("image") or []
-        ]
-
-    if not any(out["kwargs_data"].values()):
-        out["kwargs_data"] = None
-    return out
-
-
-def _build_qwen_vl_features(
-    mm_data: MultiModalData, *, spatial_merge_size: int
-) -> dict[str, Any]:
-    """vLLM features payload for the Qwen-VL family (Qwen2-VL / Qwen3-VL).
-
-    Stacks per-image processor outputs back into a batched ``BatchFeature``,
-    runs the Qwen2-VL field factory (shared across the family), wraps as
-    ``MultiModalKwargsItems``, base64-encodes each item, and assembles a
-    JSON-serializable dict matching vLLM's ``MultiModalFeatures`` schema.
-
-    Returns ``None`` semantics live one level up — this helper assumes
-    the caller already verified ``mm_data`` is non-empty.
-    """
-    _require_transformers("Encoding Qwen-VL multimodal features for vLLM")
-    try:
-        import torch
-        from transformers.feature_extraction_utils import BatchFeature
-        from vllm.entrypoints.scale_out.token_in_token_out.mm_serde import (
-            encode_mm_kwargs_item,
-        )
-        from vllm.model_executor.models.qwen2_vl import _create_qwen2vl_field_factory
-        from vllm.multimodal.inputs import MultiModalKwargsItems
-    except ImportError as exc:
-        raise RuntimeError(
-            "Multimodal generate via /inference/v1/generate requires `vllm` "
-            "and `torch` to encode the features payload. Install vLLM in this "
-            "environment, or pre-build features upstream."
-        ) from exc
-
-    out: dict[str, Any] = {
-        "mm_hashes": {},
-        "mm_placeholders": {},
-        "kwargs_data": {},
-    }
-
-    image_items = mm_data.mm_items.get("image") or []
-    if image_items:
-        # mm_items now ship numpy arrays (the renderer is torch-free);
-        # convert at this vLLM-glue boundary where torch is already a
-        # hard dependency.
-        pixel_values = torch.cat(
-            [torch.as_tensor(it["pixel_values"]) for it in image_items], dim=0
-        )
-        image_grid_thw = torch.cat(
-            [torch.as_tensor(it["image_grid_thw"]) for it in image_items], dim=0
-        )
-        hf_inputs = BatchFeature(
-            data={"pixel_values": pixel_values, "image_grid_thw": image_grid_thw}
-        )
-        config = _create_qwen2vl_field_factory(spatial_merge_size)(hf_inputs)
-        kwargs_items = MultiModalKwargsItems.from_hf_inputs(hf_inputs, config)
-        encoded = [encode_mm_kwargs_item(it) for it in kwargs_items["image"]]
-        out["kwargs_data"]["image"] = encoded
-        out["mm_hashes"]["image"] = list(mm_data.mm_hashes.get("image") or [])
-        out["mm_placeholders"]["image"] = [
-            {"offset": p.offset, "length": p.length}
-            for p in mm_data.mm_placeholders.get("image") or []
-        ]
-
-    # If kwargs_data is empty across all modalities, drop the key so vLLM
-    # falls back to the hash-only (cache-hit) path. Otherwise hand it the
-    # full payload.
-    if not any(out["kwargs_data"].values()):
-        out["kwargs_data"] = None
-
-    return out
+def _content_part(media: MediaPlaceholder) -> dict[str, Any]:
+    """The part for vLLM's token generate endpoint."""
+    url_type = f"{media.kind}_url"
+    keys = (media.part.get("type"), url_type, media.kind, "url")
+    source = next((media.part[key] for key in keys if media.part.get(key)), None)
+    url = _media_url(source)
+    if not isinstance(url, str) or not url:
+        raise ValueError(f"The {media.kind} of a message needs a URL")
+    return {"type": url_type, "url": url}

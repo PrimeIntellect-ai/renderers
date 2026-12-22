@@ -7,6 +7,7 @@ import pytest
 
 from renderers import create_renderer
 from tests.model_assets import load_test_tokenizer
+from tests.reference_rendering import render_reference
 
 pytestmark = pytest.mark.model
 
@@ -111,6 +112,113 @@ def test_literal_delimiter_matches_tml(tml, checkpoint, message):
     expected = _token_ids(spans) + prefill
     assert renderer.render_ids(history, add_generation_prompt=True) == expected
     assert renderer.render(history, add_generation_prompt=True).token_ids == expected
+
+
+def _text(text):
+    return {"type": "text", "text": text}
+
+
+def _call(name, arguments="{}", call_id="call_0"):
+    function = {"name": name, "arguments": arguments}
+    return {"id": call_id, "type": "function", "function": function}
+
+
+def _assistant(content=None, **keys):
+    return {"role": "assistant", "content": content, **keys}
+
+
+def _result(content="Result", call_id="call_0", **keys):
+    return {"role": "tool", "content": content, "tool_call_id": call_id, **keys}
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        pytest.param([{"role": "user", "content": None}], id="null-user"),
+        pytest.param([{"role": "user", "content": []}], id="empty-user"),
+        pytest.param([{"role": "system"}, _USER], id="system-without-content"),
+        pytest.param([_USER, _assistant()], id="null-assistant"),
+        pytest.param([_USER, _assistant(tool_calls=[])], id="no-tool-calls"),
+        pytest.param([_USER, _assistant("", reasoning_content="r")], id="reasoning"),
+        pytest.param([_USER, _assistant("", tool_calls=[_call("f")])], id="call"),
+        pytest.param(
+            [_USER, _assistant([_text(""), _text("a")], tool_calls=[_call("f")])],
+            id="empty-part-before-call",
+        ),
+        pytest.param([_USER, _assistant([_text(""), _text("a")])], id="empty-part"),
+        pytest.param(
+            [
+                _USER,
+                _assistant(
+                    [{"type": "thinking", "thinking": "r"}, _text("")],
+                    reasoning_content="first",
+                ),
+            ],
+            id="thinking-part",
+        ),
+        pytest.param(
+            [_USER, _assistant("a", name="bob", reasoning_content="r")], id="name"
+        ),
+        pytest.param(
+            [
+                _USER,
+                _assistant(tool_calls=[_call("f"), _call("g")]),
+                _result(),
+                _assistant(tool_calls=[_call("h")]),
+                _result([_text("a"), _text(""), _text("b")]),
+                _result(None),
+                _result(name="other"),
+                _result(name=""),
+                _result(call_id="unknown"),
+            ],
+            id="tool-results-with-reused-ids",
+        ),
+        pytest.param(
+            [
+                _USER,
+                _assistant(
+                    tool_calls=[
+                        _call("f", '{"b":{"z":1,"a":2},"a":[{"y":1,"x":2}],"é":0}'),
+                        _call("g", '{"a":"\\u0000\\u001f\\u007f\\u2028\\ufeff/\\\\"}'),
+                    ]
+                ),
+            ],
+            id="key-order-and-escapes",
+        ),
+    ],
+)
+def test_message_shapes_match_tml(tml, checkpoint, messages):
+    tokenizer, _, _ = checkpoint
+    for prompt in (False, True):
+        rendered = create_renderer(tokenizer).render_ids(
+            messages, tools=_TOOLS, add_generation_prompt=prompt
+        )
+        expected = render_reference(
+            tokenizer, messages, tools=_TOOLS, add_generation_prompt=prompt
+        )
+        assert tokenizer.decode(rendered) == tokenizer.decode(expected)
+        assert rendered == expected
+
+
+def test_numbers_match_tml(tml, checkpoint):
+    """Rust and Python spell large and small floats differently."""
+    tokenizer, _, _ = checkpoint
+    floats = [
+        sign * digits * 10.0**exponent
+        for sign in (1, -1)
+        for digits in (1, 1.5, 1.2345678901234567)
+        for exponent in (-320, -100, -10, -7, -6, -5, -4, -1, 0, 5, 14, 15, 16, 21, 300)
+    ]
+    numbers = [*floats, 0.0, -0.0, 5e-324, 0, 2**63, 2**64 - 1, -(2**63)]
+    parameters = {"type": "object", "enum": numbers}
+    tools = [{"type": "function", "function": {"name": "f", "parameters": parameters}}]
+    # Integers of more than 64 bits become floats; a declaration can't have them.
+    arguments = json.dumps({"n": [*numbers, 2**64, -(2**63) - 1, 10**30]})
+    messages = [_USER, _assistant(tool_calls=[_call("f", arguments)])]
+    rendered = create_renderer(tokenizer).render_ids(messages, tools=tools)
+    expected = render_reference(tokenizer, messages, tools=tools)
+    assert tokenizer.decode(rendered) == tokenizer.decode(expected)
+    assert rendered == expected
 
 
 def test_supervised_tokens_and_weights_match_tml(tml, checkpoint):

@@ -26,6 +26,7 @@ from renderers.base import ToolCallParseStatus
 from renderers.configs import InklingRendererConfig
 from renderers.inkling import InklingRenderer
 from tests.model_assets import load_test_tokenizer as load_tokenizer
+from tests.reference_rendering import render_reference
 
 pytestmark = pytest.mark.model
 
@@ -63,19 +64,13 @@ def _renderer(**config_kwargs) -> InklingRenderer:
 
 
 def _expected(msgs, *, tools=None, add_generation_prompt=False, **template_kwargs):
-    result = _tok().apply_chat_template(
+    return render_reference(
+        _tok(),
         msgs,
         tools=tools,
         add_generation_prompt=add_generation_prompt,
-        tokenize=True,
-        return_dict=False,
         **template_kwargs,
     )
-    if isinstance(result, dict):
-        return list(result["input_ids"])
-    if isinstance(result, str):
-        return list(_tok().encode(result, add_special_tokens=False))
-    return list(result)
 
 
 def _decode(ids):
@@ -192,7 +187,7 @@ def test_assistant_structure_and_masks():
     # On assistant tokens is_content == sampled_mask by construction.
     assert [rendered.is_content[k] for k in pos] == sampled
     # The turn ends on the sampled <|content_model_end_sampling|>.
-    assert rendered.token_ids[pos[-1]] == r._content_model_end_sampling
+    assert rendered.token_ids[pos[-1]] == r._end_sampling
     assert rendered.sampled_mask[pos[-1]] is True
 
 
@@ -232,7 +227,7 @@ def test_tool_call_rejects_non_object_arguments(arguments):
             ],
         },
     ]
-    with pytest.raises(TypeError, match="arguments must be a JSON object"):
+    with pytest.raises(ValueError, match="arguments must be a JSON object"):
         _renderer().render_ids(msgs, tools=TOOLS)
 
 
@@ -381,7 +376,7 @@ def _bridge_case(r, prev, asst, ext, *, tools=None):
     pp = r.render_ids(prev, tools=tools, add_generation_prompt=True)
     full = r.render_ids([*prev, asst], tools=tools)
     completion = full[len(pp) :]
-    assert completion[-1] == r._content_model_end_sampling
+    assert completion[-1] == r._end_sampling
     bridged = r.bridge_to_next_turn(pp, completion, ext, tools=tools)
     fresh = r.render_ids([*prev, asst, *ext], tools=tools, add_generation_prompt=True)
     return bridged, fresh
@@ -432,7 +427,7 @@ def test_bridge_synthesizes_close_on_truncation():
     full = r.render_ids([*prev, asst])
     # Truncated: drop the terminating <|content_model_end_sampling|>.
     completion = full[len(pp) : -1]
-    assert r._content_model_end_sampling not in completion
+    assert r._end_sampling not in completion
     bridged = r.bridge_to_next_turn(pp, completion, ext)
     assert bridged is not None
     fresh = r.render_ids([*prev, asst, *ext], add_generation_prompt=True)
@@ -444,7 +439,7 @@ def test_bridge_rejects_assistant_extension():
     pp = r.render_ids([{"role": "user", "content": "Hi"}], add_generation_prompt=True)
     assert (
         r.bridge_to_next_turn(
-            pp, [r._content_model_end_sampling], [{"role": "assistant", "content": "x"}]
+            pp, [r._end_sampling], [{"role": "assistant", "content": "x"}]
         )
         is None
     )
@@ -458,7 +453,7 @@ def test_bridge_refuses_tool_needing_prior_name_resolution():
     pp = r.render_ids([{"role": "user", "content": "Hi"}], add_generation_prompt=True)
     bridged = r.bridge_to_next_turn(
         pp,
-        [r._content_model_end_sampling],
+        [r._end_sampling],
         [{"role": "tool", "tool_call_id": "c1", "content": "sunny"}],
     )
     assert bridged is None
@@ -521,9 +516,9 @@ def test_config_rejects_bad_effort(bad):
 def test_stop_tokens():
     r = _renderer()
     stop = r.get_stop_token_ids()
-    assert r._content_model_end_sampling in stop
+    assert r._end_sampling in stop
     # eos is <|content_model_end_sampling|> (config.json eos_token_id = 200006).
-    assert stop[0] == r._content_model_end_sampling
+    assert stop[0] == r._end_sampling
 
 
 def teardown_module():

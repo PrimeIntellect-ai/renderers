@@ -44,6 +44,22 @@ def test_extract_resolves_from_prior_assistant():
     assert extract_message_tool_names(messages) == [None, None, "screenshot"]
 
 
+def test_extract_resolves_a_call_without_the_function_wrapper():
+    messages = [
+        {"role": "assistant", "tool_calls": [{"id": "c1", "name": "f"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "x"},
+    ]
+    assert extract_message_tool_names(messages) == [None, "f"]
+
+
+def test_extract_ignores_a_malformed_function():
+    messages = [
+        {"role": "assistant", "tool_calls": [{"id": "c1", "function": "f"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "x"},
+    ]
+    assert extract_message_tool_names(messages) == [None, None]
+
+
 def test_extract_orphan_tool_message_is_none():
     """``tool_call_id`` matching no in-slice assistant resolves to ``None``
     (bridge case: the issuing assistant lives in the prior portion that
@@ -95,3 +111,19 @@ def test_renderer_populates_message_tool_names(model_name, renderer):
     assert rt.message_tool_names == [None, None, "screenshot"], (
         f"{model_name}: got {rt.message_tool_names}"
     )
+
+
+def test_reused_call_id_names_the_closest_earlier_call():
+    def call(name):
+        function = {"name": name, "arguments": "{}"}
+        return {"role": "assistant", "tool_calls": [{"id": "0", "function": function}]}
+
+    result = {"role": "tool", "tool_call_id": "0", "content": "r"}
+    messages = [result, call("first"), result, call("second"), result]
+    assert extract_message_tool_names(messages) == [
+        None,
+        None,
+        "first",
+        None,
+        "second",
+    ]

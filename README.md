@@ -128,9 +128,7 @@ The flag follows the template's emit rules, independently of the
 Disabling thinking generation alone does not guarantee stability for datasets
 that already contain reasoning. Other causes include GPT-OSS's final-turn
 terminator and Nemotron's moving effort hint. DeepSeek V4 reports `False`
-because its task/continuation message controls can rewrite the prefix; Inkling
-reports `False` because reused tool-call IDs can change earlier tool-response
-names, even though it retains reasoning.
+because its task/continuation message controls can rewrite the prefix.
 
 SFT consumers can use this flag to warn that a single full-conversation render
 may omit earlier reasoning. `build_training_sample` still returns one sample

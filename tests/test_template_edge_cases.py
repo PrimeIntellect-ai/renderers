@@ -6,6 +6,7 @@ from openai_harmony import HarmonyEncodingName, load_harmony_encoding
 from renderers import create_renderer
 from renderers.base import ToolCallParseStatus as Status
 from tests.model_assets import load_test_tokenizer
+from tests.reference_rendering import render_reference
 
 pytestmark = pytest.mark.model
 
@@ -91,12 +92,10 @@ NEWLINE_RESULT = [
         ),
     ],
 )
-def test_matches_the_chat_template(model, messages):
+def test_matches_the_reference(model, messages):
     tokenizer = load_test_tokenizer(model)
-    expected = tokenizer.apply_chat_template(
-        messages, tokenize=True, return_dict=False, add_generation_prompt=False
-    )
-    assert create_renderer(tokenizer).render_ids(messages) == list(expected)
+    expected = render_reference(tokenizer, messages)
+    assert create_renderer(tokenizer).render_ids(messages) == expected
 
 
 @pytest.mark.parametrize("arguments", ["[1]", "not json", "null", None])

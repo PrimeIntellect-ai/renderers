@@ -37,7 +37,6 @@ from renderers.base import (
     ToolSpec,
     load_json,
     message_reasoning,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
 )
@@ -221,16 +220,13 @@ class Hy3Renderer(TokenRenderer):
 
     # ── render ───────────────────────────────────────────────────────
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
-        if not messages:
-            raise ValueError("No messages provided.")
-
         # fallback_strategy="reasoning_toolcall_retry" suppresses the gen prompt.
         if self._force_no_gen_prompt:
             add_generation_prompt = False
@@ -459,7 +455,7 @@ class Hy3Renderer(TokenRenderer):
 
     # ── bridge ───────────────────────────────────────────────────────
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -467,13 +463,6 @@ class Hy3Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
     ) -> RenderedTokens | None:
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or reject_assistant_in_extension(new_messages)
-        ):
-            return None
-
         boundary = scan_reasoning(
             self._tokenizer,
             previous_completion_ids,

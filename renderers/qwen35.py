@@ -33,7 +33,6 @@ from renderers.base import (
     ToolSpec,
     load_json,
     message_reasoning,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
@@ -380,16 +379,13 @@ class Qwen35Renderer(TokenRenderer):
     # Core render method
     # ------------------------------------------------------------------
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
-        if not messages:
-            raise ValueError("No messages provided.")
-
         out = TokenStream(self._tokenizer)
         # 1-indexed counters for ``add_vision_id`` (mirrors the Jinja's
         # ``image_count`` / ``video_count`` namespaces). Increment only
@@ -548,7 +544,7 @@ class Qwen35Renderer(TokenRenderer):
     def get_stop_token_ids(self) -> list[int]:
         return [self._im_end, self._endoftext]
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -556,13 +552,6 @@ class Qwen35Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
     ) -> "RenderedTokens | None":
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or reject_assistant_in_extension(new_messages)
-        ):
-            return None
-
         boundary = scan_reasoning(
             self._tokenizer,
             previous_completion_ids,

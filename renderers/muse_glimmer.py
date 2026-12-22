@@ -48,7 +48,6 @@ from renderers.base import (
     extract_message_tool_names,
     load_json,
     message_reasoning,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
 )
@@ -547,15 +546,13 @@ class MuseGlimmerRenderer(TokenRenderer):
 
     # ── public API ──────────────────────────────────────────────────────
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
-        if not messages:
-            raise ValueError("No messages provided.")
         self._validate_media(messages)
         stream = _TokenStream(self._tokenizer)
         stream.special(self._bos, -1, sampled=False, content=False)
@@ -586,17 +583,6 @@ class MuseGlimmerRenderer(TokenRenderer):
             stream.special(self._start, -1, sampled=False, content=False)
             stream.text("assistant", -1, sampled=False, content=False)
         return stream.rendered(messages)
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
-            messages, tools=tools, add_generation_prompt=add_generation_prompt
-        ).token_ids
 
     def get_stop_token_ids(self) -> list[int]:
         return [self._eot, self._end_of_text]
@@ -803,7 +789,7 @@ class MuseGlimmerRenderer(TokenRenderer):
             )
         return calls
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -812,12 +798,6 @@ class MuseGlimmerRenderer(TokenRenderer):
         tools: list[ToolSpec] | None = None,
     ) -> RenderedTokens | None:
         self._validate_media(new_messages)
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or reject_assistant_in_extension(new_messages)
-        ):
-            return None
         # A new system message would remove the default preamble from the prefix.
         if any(m.get("role") == "system" for m in new_messages):
             return None

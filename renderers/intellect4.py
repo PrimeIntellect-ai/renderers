@@ -56,7 +56,6 @@ from renderers.base import (
     ToolCallParseStatus,
     ToolSpec,
     message_reasoning,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
 )
@@ -279,15 +278,13 @@ class Intellect4Renderer(TokenRenderer):
 
     # Rendering
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
-        if not messages:
-            raise ValueError("No messages provided.")
         builder = _Builder(self._tokenizer)
         builder.special(self._bos, -1)
         tool_names = self._tool_names(messages)
@@ -709,7 +706,7 @@ class Intellect4Renderer(TokenRenderer):
                 expected = None
         return expected is not None
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -724,12 +721,6 @@ class Intellect4Renderer(TokenRenderer):
         Without them, an output with no ``name`` takes the call at its position,
         so the bridge declines when that position could name the wrong tool.
         """
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or reject_assistant_in_extension(new_messages)
-        ):
-            return None
         if should_rerender_for_thinking_retention(
             self.effective_thinking_retention, new_messages
         ):

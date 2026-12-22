@@ -60,7 +60,7 @@ class Inkling2Renderer(InklingMessageRenderer):
 
     # ── Render ───────────────────────────────────────────────────────
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
@@ -73,7 +73,7 @@ class Inkling2Renderer(InklingMessageRenderer):
 
     # ── Bridge ───────────────────────────────────────────────────────
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -87,13 +87,10 @@ class Inkling2Renderer(InklingMessageRenderer):
         tool result takes its name from the issuing assistant, which
         ``new_messages`` omits; both decline so the caller re-renders.
         """
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or not self._can_bridge_completion(previous_completion_ids)
-            or should_rerender_for_thinking_retention(
-                self.effective_thinking_retention, new_messages
-            )
+        if not self._can_bridge_completion(
+            previous_completion_ids
+        ) or should_rerender_for_thinking_retention(
+            self.effective_thinking_retention, new_messages
         ):
             return None
         for message in new_messages:

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
+requires = ["hatchling", "hatch-vcs", "hatch-fancy-pypi-readme"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,9 +8,9 @@ name = "renderers"
 # Untagged commits get PEP 440 dev versions like ``0.1.8.dev3+g4c877be4``
 # so any commit is uniquely installable; tagged commits get clean
 # release versions like ``0.1.8``.
-dynamic = ["version"]
+# The README is adapted for PyPI (see [tool.hatch.metadata.hooks.fancy-pypi-readme]).
+dynamic = ["version", "readme"]
 description = "Chat template renderers — deterministic message-to-token conversion for LLM training"
-readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.15"
@@ -86,6 +86,15 @@ git_describe_command = [
 # at runtime via ``renderers.__version__`` without re-parsing the
 # wheel metadata.
 version-file = "renderers/_version.py"
+
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+fragments = [{ path = "README.md" }]
+# PyPI doesn't resolve relative paths.
+substitutions = [
+    { pattern = '(src|srcset)="(docs/)', replacement = '\1="https://raw.githubusercontent.com/PrimeIntellect-ai/renderers/main/\2' },
+    { pattern = '\]\((?!https?:|#)', replacement = '](https://github.com/PrimeIntellect-ai/renderers/blob/main/' },
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["renderers"]

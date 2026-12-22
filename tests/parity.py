@@ -184,6 +184,8 @@ MODEL_CATALOG = (
         bridge=True,
         extra_suites={"glm-tool-names"},
     ),
+    _model("MiniMaxAI/MiniMax-M2", shared=False, roundtrip=False),
+    _model("MiniMaxAI/MiniMax-M2.1", shared=False, roundtrip=False),
     _model(
         "MiniMaxAI/MiniMax-M2.5",
         bridge=True,
@@ -749,6 +751,7 @@ KWARG_VALUES: Mapping[str, tuple[Any, ...]] = {
     "model_identity": (
         "You are a helpful assistant. Your name is MiniMax-M2.5 and is built by MiniMax.",
         "You are CustomBot, a research assistant.",
+        None,
     ),
     "render_assistant_messages_raw": (True, False),
     "add_vision_id": (True, False),

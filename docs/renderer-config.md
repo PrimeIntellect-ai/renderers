@@ -50,7 +50,7 @@ product in `tests/test_parity.py`.
 | Laguna XS-2.1 | `LagunaXS21RendererConfig` | `enable_thinking` | - |
 | Laguna S-2.1 | `LagunaS21RendererConfig` | `enable_thinking`, `preserve_thinking` | - |
 | Llama 3 | `Llama3RendererConfig` | `date_string`, `tools_in_user_message` | - |
-| MiniMax M2 | `MiniMaxM2RendererConfig` | `model_identity` | - |
+| MiniMax M2 / M2.1 / M2.5 | `MiniMaxM2RendererConfig` | `model_identity` | - |
 | Nemotron-3 Nano / Super | `Nemotron3RendererConfig` | `enable_thinking`, `truncate_history_thinking`, `low_effort` | - |
 | Nemotron-3 Ultra | `Nemotron3UltraRendererConfig` | `enable_thinking`, `truncate_history_thinking`, `medium_effort` | - |
 | Nemotron-3.5 Lightning | `Nemotron35RendererConfig` | `enable_thinking`, `truncate_history_thinking` | - |

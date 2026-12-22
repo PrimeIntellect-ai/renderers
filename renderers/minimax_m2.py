@@ -1,4 +1,4 @@
-"""MiniMax M2.5 Renderer — hard-coded Python mirroring the MiniMax M2.5 Jinja chat template.
+"""MiniMax M2 / M2.1 / M2.5 renderer — hard-coded Python mirroring their Jinja chat template.
 
 Unique characteristics:
 - Token format: ]~!b[ (BOS), ]~b] (role prefix), [e~[ (EOS)
@@ -23,7 +23,6 @@ from renderers.base import (
     ToolSpec,
     Tokenizer,
     _content_mask_or_empty,
-    _get_offset_tokenizer,
     attribute_text_segments,
     extract_message_tool_names,
     reject_assistant_in_extension,
@@ -54,9 +53,25 @@ _TOOLS_INSTRUCTIONS = (
     "</minimax:tool_call>"
 )
 
+# The M2 checkpoints share one template, except for the default persona and how
+# it renders null content.
+_M25_IDENTITY = (
+    "You are a helpful assistant. Your name is MiniMax-M2.5 and is built by MiniMax."
+)
+_IDENTITIES = {
+    "MiniMaxAI/MiniMax-M2": (
+        "You are MiniMax-M2, a helpful AI assistant built by MiniMax. "
+        "Knowledge cutoff: 2025-06."
+    ),
+    "MiniMaxAI/MiniMax-M2.1": (
+        "You are a helpful assistant. Your name is MiniMax-M2.1 and is built by "
+        "MiniMax."
+    ),
+}
+
 
 class MiniMaxM2Renderer:
-    """Deterministic message → token renderer for MiniMax M2 / M2.5 models."""
+    """Deterministic message → token renderer for MiniMax M2 / M2.1 / M2.5 models."""
 
     @property
     def is_prefix_stable(self) -> bool:
@@ -71,6 +86,12 @@ class MiniMaxM2Renderer:
     ):
         self._tokenizer = tokenizer
         self.config = config or MiniMaxM2RendererConfig()
+        model = getattr(tokenizer, "name_or_path", "")
+        self._identity = self.config.model_identity or _IDENTITIES.get(
+            model, _M25_IDENTITY
+        )
+        # M2 and M2.1 render null content as nothing, M2.5 as the word "None".
+        self._null_content = "" if model in _IDENTITIES else "None"
         self.effective_thinking_retention = resolve_thinking_retention(
             self.config,
             "tool_cycle",
@@ -96,10 +117,9 @@ class MiniMaxM2Renderer:
             return []
         return self._tokenizer.encode(text, add_special_tokens=False)
 
-    @staticmethod
-    def _visible_text(content: Any) -> str:
+    def _visible_text(self, content: Any) -> str:
         if content is None:
-            return "None"
+            return self._null_content
         if isinstance(content, str):
             return content
         if isinstance(content, list):
@@ -135,64 +155,38 @@ class MiniMaxM2Renderer:
             sampled.append(is_sampled)
             content_mask.append(is_content)
 
-        def emit_text(
-            text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
+        def emit_ids(
+            ids: list[int], msg_idx: int, *, is_sampled: bool, is_content: bool
         ) -> None:
-            ids = self._encode(text)
             tokens.extend(ids)
             indices.extend([msg_idx] * len(ids))
             sampled.extend([is_sampled] * len(ids))
             content_mask.extend([is_content] * len(ids))
 
+        def emit_text(
+            text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
+        ) -> None:
+            emit_ids(
+                self._encode(text),
+                msg_idx,
+                is_sampled=is_sampled,
+                is_content=is_content,
+            )
+
         def emit_text_segments(
-            segments: list[tuple[str, bool]], msg_idx: int, *, is_sampled: bool
+            segments: list[tuple[str, bool]],
+            msg_idx: int,
+            *,
+            is_sampled: bool,
+            overlap_is_content: bool = False,
         ) -> None:
             for tok_id, is_content in attribute_text_segments(
-                self._tokenizer, segments
+                self._tokenizer, segments, overlap_is_content=overlap_is_content
             ):
                 tokens.append(tok_id)
                 indices.append(msg_idx)
                 sampled.append(is_sampled)
                 content_mask.append(is_content)
-
-        def emit_token_overlap_body(
-            full_text: str,
-            body_start: int,
-            body_end: int,
-            msg_idx: int,
-            *,
-            is_sampled: bool,
-        ) -> None:
-            """Tokenize ``full_text`` and mark tokens that overlap the body
-            char span as ``is_content=True``.
-
-            Differs from :func:`attribute_text_segments` only in the
-            boundary-token rule: a token straddling scaffold→body gets
-            ``True`` if any of its bytes are body bytes (overlap rule),
-            rather than being attributed to whichever segment its first
-            char belongs to. The body's first byte is preserved even when
-            BPE merges it with the wrap's trailing byte (``>The`` →
-            single token).
-            """
-            offset_tok = _get_offset_tokenizer(self._tokenizer)
-            if offset_tok is None:
-                ids = self._encode(full_text)
-                tokens.extend(ids)
-                indices.extend([msg_idx] * len(ids))
-                sampled.extend([is_sampled] * len(ids))
-                content_mask.extend([False] * len(ids))
-                return
-            encoding = offset_tok(
-                full_text, add_special_tokens=False, return_offsets_mapping=True
-            )
-            for tok_id, (start, end) in zip(
-                encoding["input_ids"], encoding["offset_mapping"]
-            ):
-                overlaps = start < body_end and end > body_start
-                tokens.append(tok_id)
-                indices.append(msg_idx)
-                sampled.append(is_sampled)
-                content_mask.append(overlaps)
 
         # ── Extract system message ──────────────────────────────────
         first_is_system = messages[0].get("role") == "system"
@@ -204,7 +198,9 @@ class MiniMaxM2Renderer:
         emit_special(self._role, sys_idx, is_sampled=False, is_content=False)
 
         sys_content = (
-            self._visible_text(messages[0].get("content")) if first_is_system else ""
+            self._visible_text(messages[0].get("content") or "")
+            if first_is_system
+            else ""
         )
         # Body = caller's system content (if any). Default system message
         # is template-injected scaffold; tools header / per-tool JSON /
@@ -214,7 +210,7 @@ class MiniMaxM2Renderer:
         if sys_content:
             sys_segments.append((sys_content, True))
         else:
-            sys_segments.append((self.config.model_identity, False))
+            sys_segments.append((self._identity, False))
 
         if tools:
             sys_segments.append((_TOOLS_HEADER, False))
@@ -247,7 +243,7 @@ class MiniMaxM2Renderer:
 
             if role == "user":
                 emit_special(self._role, orig_idx, is_sampled=False, is_content=False)
-                user_content = self._visible_text(msg.get("content"))
+                user_content = self._visible_text(msg.get("content", ""))
                 user_segments: list[tuple[str, bool]] = [("user\n", False)]
                 if user_content:
                     user_segments.append((user_content, True))
@@ -262,8 +258,8 @@ class MiniMaxM2Renderer:
                     ci,
                     last_ui,
                     emit_special=emit_special,
+                    emit_ids=emit_ids,
                     emit_text=emit_text,
-                    emit_text_segments=emit_text_segments,
                 )
 
             elif role == "tool":
@@ -275,7 +271,6 @@ class MiniMaxM2Renderer:
                     emit_special=emit_special,
                     emit_text=emit_text,
                     emit_text_segments=emit_text_segments,
-                    emit_token_overlap_body=emit_token_overlap_body,
                 )
 
         # ── Generation prompt ───────────────────────────────────────
@@ -419,50 +414,23 @@ class MiniMaxM2Renderer:
             msg_idx: int = -1,
             *,
             is_sampled: bool = False,
+            overlap_is_content: bool = False,
         ) -> None:
             for tok_id, is_content in attribute_text_segments(
-                self._tokenizer, segments
+                self._tokenizer, segments, overlap_is_content=overlap_is_content
             ):
                 ext.append(tok_id)
                 ext_indices.append(msg_idx)
                 ext_sampled.append(is_sampled)
                 ext_content.append(is_content)
 
-        def emit_token_overlap_body(
-            full_text: str,
-            body_start: int,
-            body_end: int,
-            msg_idx: int,
-            *,
-            is_sampled: bool,
-        ) -> None:
-            offset_tok = _get_offset_tokenizer(self._tokenizer)
-            if offset_tok is None:
-                ids = self._encode(full_text)
-                ext.extend(ids)
-                ext_indices.extend([msg_idx] * len(ids))
-                ext_sampled.extend([is_sampled] * len(ids))
-                ext_content.extend([False] * len(ids))
-                return
-            encoding = offset_tok(
-                full_text, add_special_tokens=False, return_offsets_mapping=True
-            )
-            for tok_id, (start, end) in zip(
-                encoding["input_ids"], encoding["offset_mapping"]
-            ):
-                overlaps = start < body_end and end > body_start
-                ext.append(tok_id)
-                ext_indices.append(msg_idx)
-                ext_sampled.append(is_sampled)
-                ext_content.append(overlaps)
-
         # Trailing ``\n`` after the ``[e~[`` turn close — see ``render()``.
         emit_text("\n", -1)
 
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
-            content = self._visible_text(msg.get("content"))
             if role == "user":
+                content = self._visible_text(msg.get("content", ""))
                 emit_special(self._role, i)
                 user_segments: list[tuple[str, bool]] = [("user\n", False)]
                 if content:
@@ -471,13 +439,8 @@ class MiniMaxM2Renderer:
                 emit_special(self._eos, i)
                 emit_text("\n", i)
             elif role == "system":
-                emit_special(self._role, i)
-                sys_segments: list[tuple[str, bool]] = [("system\n", False)]
-                if content:
-                    sys_segments.append((content, True))
-                emit_text_segments(sys_segments, i)
-                emit_special(self._eos, i)
-                emit_text("\n", i)
+                # The template renders a system message only when it comes first.
+                continue
             elif role == "tool":
                 self._render_tool(
                     new_messages,
@@ -487,7 +450,6 @@ class MiniMaxM2Renderer:
                     emit_special=emit_special,
                     emit_text=emit_text,
                     emit_text_segments=emit_text_segments,
-                    emit_token_overlap_body=emit_token_overlap_body,
                 )
             else:
                 return None
@@ -518,73 +480,44 @@ class MiniMaxM2Renderer:
         last_user_index,
         *,
         emit_special,
+        emit_ids,
         emit_text,
-        emit_text_segments,
     ):
-        content = self._visible_text(msg.get("content"))
+        content = self._visible_text(msg.get("content", ""))
 
         reasoning_content = ""
         if isinstance(msg.get("reasoning_content"), str):
             reasoning_content = msg["reasoning_content"]
         elif "</think>" in content:
-            before, after = content.split("</think>", 1)
-            if "<think>" in before:
-                reasoning_content = before.split("<think>")[-1].strip("\n")
-            else:
-                reasoning_content = before.strip("\n")
+            before, *_, after = content.split("</think>")
+            reasoning_content = before.split("<think>")[-1].strip("\n")
             content = after.strip("\n")
 
-        # ``]~b]ai\n`` is template-injected scaffolding — at inference
-        # the chat template emits these as the generation prompt and the
-        # model never samples them. Marking the role marker and tag as
-        # ``is_sampled=False`` keeps the SFT loss mask aligned with what
-        # the model would actually have produced. ``is_content`` is also
-        # False here — the role tag isn't part of any message's body.
-        emit_special(self._role, orig_idx, is_sampled=False, is_content=False)
-
-        # Build the model-sampled portion (think block + content + tool
-        # calls). For assistant messages the invariant
-        # ``is_content == sampled_mask`` holds — every sampled token is
-        # body, every scaffold token isn't.
         tool_calls = msg.get("tool_calls") or []
-        emit_thinking = reasoning_content and conv_idx > last_user_index
+        # ``\n`` before <minimax:tool_call> merges with the text in front of it.
+        body = content + "\n" if tool_calls else content
 
-        if emit_thinking:
-            # The thinking branch has the ``<think>`` special token
-            # immediately after ``ai\n``, which forces a tokenizer
-            # boundary — splitting ``ai\n`` (not_sampled) from the
-            # ``<think>``-led body (sampled) is BPE-safe.
+        # Tokens that come from the generation prompt are not sampled: the role
+        # tag, and the ``<think>\n`` it opens. On assistant messages
+        # ``is_content == is_sampled``.
+        emit_special(self._role, orig_idx, is_sampled=False, is_content=False)
+        if reasoning_content and conv_idx > last_user_index:
             emit_text("ai\n", orig_idx, is_sampled=False, is_content=False)
-            emit_special(self._think, orig_idx, is_sampled=True, is_content=True)
-            emit_text(
-                "\n" + reasoning_content + "\n",
-                orig_idx,
-                is_sampled=True,
-                is_content=True,
-            )
-            emit_special(self._think_end, orig_idx, is_sampled=True, is_content=True)
-            # \n\n + content must be contiguous for BPE
-            body = "\n\n" + content if content else "\n\n"
+            emit_special(self._think, orig_idx, is_sampled=False, is_content=False)
+            scaffold, sampled = "\n", reasoning_content + "\n"
         else:
-            body = content
-            # Empty body + tool_calls would emit ``"\n"`` next, and
-            # ``ai\n`` + ``\n`` BPE-merges into a single ``\n\n`` token
-            # in this tokenizer. Fold the boundary ``\n`` into the
-            # role-tag emission so the merged token stays whole. The
-            # combined token is is_sampled=False — the conservative
-            # choice for SFT (don't train on a token whose first byte
-            # is template scaffolding).
-            if tool_calls and not body:
-                emit_text("ai\n\n", orig_idx, is_sampled=False, is_content=False)
-            else:
-                emit_text("ai\n", orig_idx, is_sampled=False, is_content=False)
+            scaffold, sampled = "ai\n", body
+        # One pass keeps BPE merges. A token that spans both parts, such as
+        # ``\n\n``, counts as scaffold.
+        ids = self._encode(scaffold + sampled)
+        n = len(self._encode(scaffold))
+        emit_ids(ids[:n], orig_idx, is_sampled=False, is_content=False)
+        emit_ids(ids[n:], orig_idx, is_sampled=True, is_content=True)
+        if scaffold == "\n":
+            emit_special(self._think_end, orig_idx, is_sampled=True, is_content=True)
+            emit_text("\n\n" + body, orig_idx, is_sampled=True, is_content=True)
 
         if tool_calls:
-            # \n before <minimax:tool_call> must be contiguous with preceding text.
-            # The empty-body / non-thinking case folded the leading \n
-            # into the role-tag emission above; skip it here.
-            if emit_thinking or body:
-                emit_text(body + "\n", orig_idx, is_sampled=True, is_content=True)
             emit_special(
                 self._tool_call_tok, orig_idx, is_sampled=True, is_content=True
             )
@@ -623,14 +556,26 @@ class MiniMaxM2Renderer:
             emit_special(
                 self._tool_call_end_tok, orig_idx, is_sampled=True, is_content=True
             )
-        elif body:
-            emit_text(body, orig_idx, is_sampled=True, is_content=True)
 
-        # ``[e~[`` is the model's stop signal — it samples this to end
-        # its turn, so it is part of the sampled stream. The trailing
-        # ``\n`` is template-appended between turns and never sampled.
+        # The model samples ``[e~[`` to stop; the template adds the newline.
         emit_special(self._eos, orig_idx, is_sampled=True, is_content=True)
         emit_text("\n", orig_idx, is_sampled=False, is_content=False)
+
+    def _tool_results(self, content: Any) -> list[tuple[str, str]]:
+        """Split tool content into ``(result, closing tag)`` pairs.
+
+        A list renders as one ``<response>`` per part, closed on its own line.
+        """
+        if not isinstance(content, list):
+            return [(self._visible_text(content), "</response>")]
+        results = []
+        for part in content:
+            if isinstance(part, dict) and "output" in part:
+                part = part["output"]
+            elif isinstance(part, dict) and part.get("type") == "text":
+                part = part.get("text", part)
+            results.append((str(part), "\n</response>"))
+        return results
 
     def _render_tool(
         self,
@@ -642,14 +587,9 @@ class MiniMaxM2Renderer:
         emit_special,
         emit_text,
         emit_text_segments,
-        emit_token_overlap_body=None,
     ) -> None:
-        # Tool messages are conversation history injected by the runtime
-        # between assistant turns — the model never samples any of these
-        # tokens, so every emission is is_sampled=False. The ``content``
-        # body bytes get ``is_content=True``; the surrounding ``<response>``
-        # wrap, role tag and separators are scaffold so an SFT mask over
-        # tool body never trains the model to emit those.
+        # The runtime injects tool results, so nothing here is sampled. Only
+        # the result itself is content; its ``<response>`` wrap is scaffold.
         prev_is_tool = conv_idx > 0 and conversation[conv_idx - 1]["role"] == "tool"
         next_is_tool = (
             conv_idx + 1 < len(conversation)
@@ -660,45 +600,18 @@ class MiniMaxM2Renderer:
             emit_special(self._role, orig_idx, is_sampled=False, is_content=False)
             emit_text("tool", orig_idx, is_sampled=False, is_content=False)
 
-        content = self._visible_text(msg.get("content"))
-        # Leading ``\n`` before ``<response>`` only on the first of a
-        # consecutive run — subsequent ones piggyback on the trailing ``\n``
-        # emitted below, so BPE can merge ``</response>\n<response>``
-        # through a single emit_text call instead of splitting the merge.
-        prefix = "" if prev_is_tool else "\n"
-        suffix = "\n" if next_is_tool else ""
-
-        # ``<response>`` is plain text with no separator between the
-        # closing ``>`` and ``content``'s first byte, so BPE can merge
-        # them into a single token (e.g., ``>The``). The shared
-        # ``attribute_text_segments`` helper picks the segment of a
-        # boundary-spanning token by its *first* char (here scaffold),
-        # which would drop the body's leading letter out of the body
-        # run. We instead use an "intersects body" rule: any token whose
-        # ``[start, end)`` char range overlaps the body span gets
-        # ``is_content=True``. A few scaffold bytes (the leading ``>``
-        # or trailing ``<``) bleed into the body run, but body bytes are
-        # recoverable as a substring of the decoded body span.
-        body_text = prefix + "<response>" + content + "</response>" + suffix
-        body_start = len(prefix) + len("<response>")
-        body_end = body_start + len(content)
-        if content and emit_token_overlap_body is not None:
-            emit_token_overlap_body(
-                body_text, body_start, body_end, orig_idx, is_sampled=False
-            )
-        else:
-            # Empty body or no overlap-aware emitter available — fall back
-            # to the standard segments path.
-            tool_segments: list[tuple[str, bool]] = []
-            if prefix:
-                tool_segments.append((prefix, False))
-            tool_segments.append(("<response>", False))
-            if content:
-                tool_segments.append((content, True))
-            tool_segments.append(("</response>", False))
-            if suffix:
-                tool_segments.append((suffix, False))
-            emit_text_segments(tool_segments, orig_idx, is_sampled=False)
+        # Results are separated by ``\n``. It goes with the message before it,
+        # so that ``>\n`` stays one token.
+        segments: list[tuple[str, bool]] = [("" if prev_is_tool else "\n", False)]
+        for i, (result, close) in enumerate(self._tool_results(msg.get("content", ""))):
+            opening = "\n<response>" if i else "<response>"
+            segments += [(opening, False), (result, True), (close, False)]
+        segments.append(("\n" if next_is_tool else "", False))
+        # The tags are plain text glued to the result, so one token can hold
+        # bytes of both (``>The``). Count those as content.
+        emit_text_segments(
+            segments, orig_idx, is_sampled=False, overlap_is_content=True
+        )
 
         if not next_is_tool:
             emit_special(self._eos, orig_idx, is_sampled=False, is_content=False)

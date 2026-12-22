@@ -5,6 +5,8 @@ from pathlib import Path
 from renderers.base import _filter_optional_remote_imports, load_tokenizer
 
 MODEL_REVISIONS = {
+    "MiniMaxAI/MiniMax-M2": "2a6104622dd83ee7e424e7d218736021a56745bd",
+    "MiniMaxAI/MiniMax-M2.1": "369ab97103ad5fa93f79081d1733529520d408fa",
     "MiniMaxAI/MiniMax-M2.5": "2515a3ea0afec1dd22d0c7794b3a91557804d195",
     "PrimeIntellect/Qwen3-0.6B": "15aba67c8ec68aeac96f57ba7e31d373564ee03c",
     "PrimeIntellect/Qwen3-1.7B": "61a79cd101170642a653d1d44d18f69f88f54e08",

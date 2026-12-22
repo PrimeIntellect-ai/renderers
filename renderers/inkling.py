@@ -109,6 +109,7 @@ class InklingRenderer(InklingMessageRenderer):
     """
 
     _prompt_opens_turn = True
+    supports_process_multimodal = True
 
     def __init__(
         self,
@@ -147,10 +148,12 @@ class InklingRenderer(InklingMessageRenderer):
 
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
-        """Token-id → modality marker. Only the image placeholder carries a
-        vision marker (1); audio has no entry in the orchestrator's
-        image/video type map (the model consumes ``audio_input_ids`` directly)."""
-        return {self._image_pad: 1}
+        """The tokens of an image. With ``process_multimodal=False`` only the
+        first one is in the prompt, and vLLM counts it to the image as well.
+
+        Audio is missing because the map knows only images and videos.
+        """
+        return {self._content_image: 1, self._image_pad: 1}
 
     # ------------------------------------------------------------------
     # Token / processor helpers
@@ -230,8 +233,10 @@ class InklingRenderer(InklingMessageRenderer):
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
+        process_multimodal: bool = True,
     ) -> RenderedTokens:
         out = TokenStream(self._tokenizer, encode=self._encode)
+        out.raw_media = not process_multimodal
         self._add_conversation(out, messages, tools)
         if add_generation_prompt:
             out.special(self._roles["assistant"])
@@ -277,6 +282,17 @@ class InklingRenderer(InklingMessageRenderer):
     def _add_media(
         self, out: TokenStream, kind: str, part: Any, index: int, *, sampled: bool
     ) -> None:
+        if out.raw_media and kind in ("image", "audio"):
+            # vLLM looks for the marker and adds the placeholders after it.
+            image = kind == "image"
+            marker = self._content_image if image else self._content_audio_input
+            out.special(marker, index, is_sampled=sampled, is_content=True)
+            out.add_placeholder(kind, part)
+            if not image:
+                out.special(
+                    self._audio_end, index, is_sampled=sampled, is_content=sampled
+                )
+            return
         if kind == "image":
             image = _load_inkling_image(part)
             media_hash = _image_hash(image)
@@ -306,6 +322,7 @@ class InklingRenderer(InklingMessageRenderer):
         *,
         tools: list[ToolSpec] | None = None,
         previous_multi_modal_data: MultiModalData | None = None,
+        process_multimodal: bool = True,
     ) -> "RenderedTokens | None":
         if (
             not previous_prompt_ids
@@ -376,9 +393,10 @@ class InklingRenderer(InklingMessageRenderer):
         out = TokenStream(
             self._tokenizer,
             previous_ids,
-            previous_multi_modal_data,
+            previous_multi_modal_data if process_multimodal else None,
             encode=self._encode,
         )
+        out.raw_media = not process_multimodal
         for i, msg in enumerate(new_messages):
             self._add_message(out, msg, i, None)
         out.special(self._roles["assistant"])

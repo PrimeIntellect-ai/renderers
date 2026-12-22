@@ -279,6 +279,8 @@ class Qwen35Renderer(TokenRenderer):
         if features is not None and image_hash is not None:
             item = {k: features[k] for k in ("pixel_values", "image_grid_thw")}
             out.add_media("image", image_hash, item, tokens=n)
+        else:
+            out.add_placeholder("image", part)
         out.special(self._vision_end, msg_idx)
 
     def _emit_user_with_media(

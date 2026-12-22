@@ -365,6 +365,7 @@ class Gemma4Renderer(TokenRenderer):
         return False
 
     _config_cls = Gemma4RendererConfig
+    supports_process_multimodal = True
 
     def __init__(
         self,
@@ -480,6 +481,11 @@ class Gemma4Renderer(TokenRenderer):
         *,
         assistant_body: bool,
     ) -> None:
+        if em.raw_media:
+            # The engine puts the begin and end tokens around the image too.
+            em.special(self._image, is_sampled=assistant_body, is_content=True)
+            em.add_placeholder("image", part)
+            return
         output, count, image_hash = self._process_image(part)
         em.special(
             self._boi,
@@ -630,11 +636,13 @@ class Gemma4Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
+        process_multimodal: bool = True,
     ) -> RenderedTokens:
         if not messages:
             raise ValueError("No messages provided.")
 
         em = BufferedTokenStream(self._tokenizer)
+        em.raw_media = not process_multimodal
 
         em.set_msg_idx(-1)
         em.special(self._bos)
@@ -1097,6 +1105,7 @@ class Gemma4Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
         previous_multi_modal_data: MultiModalData | None = None,
+        process_multimodal: bool = True,
     ) -> RenderedTokens | None:
         if (
             not previous_prompt_ids
@@ -1140,8 +1149,11 @@ class Gemma4Renderer(TokenRenderer):
             return None
 
         em = BufferedTokenStream(
-            self._tokenizer, previous_ids, previous_multi_modal_data
+            self._tokenizer,
+            previous_ids,
+            previous_multi_modal_data if process_multimodal else None,
         )
+        em.raw_media = not process_multimodal
 
         if previous_ids[-1] == self._tool_response_start:
             if any(message.get("role") != "tool" for message in new_messages):

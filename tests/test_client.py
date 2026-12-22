@@ -23,6 +23,7 @@ from renderers.base import (
     ToolCallParseStatus,
 )
 from renderers.client import (
+    _content_parts,
     _resolve_max_prompt_len,
     _parse_compact_logprobs,
     _parse_completion_top_logprobs,
@@ -592,6 +593,25 @@ def test_generate_process_multimodal_false_sends_content_parts():
     assert result["renderer_prompt_ids"] == [1, 2, 3]
     assert result["prompt_ids"] == [1, 2, 2, 3]
     assert result["mm_placeholders"] == {"image": [{"offset": 1, "length": 2}]}
+
+
+def test_content_parts_of_every_spelling():
+    url = "https://example.invalid/a.png"
+    parts = [
+        {"type": "text", "text": "look"},
+        {"type": "image", "image": url},
+        {"type": "image_url", "image_url": {"url": url}},
+        {"type": "input_image", "image_url": url},
+        {"type": "input_image", "input_image": {"url": url}},
+        {"type": "audio_url", "audio_url": {"url": "https://example.invalid/a.wav"}},
+        {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "mp3"}},
+    ]
+    messages = [{"role": "user", "content": parts}]
+    assert _content_parts(messages, renderer=_FakeRenderer()) == [
+        *[{"type": "image_url", "url": url}] * 4,
+        {"type": "audio_url", "url": "https://example.invalid/a.wav"},
+        {"type": "audio_url", "url": "data:audio/mp3;base64,UklGRg=="},
+    ]
 
 
 def test_generate_rejects_missing_completion_logprobs_before_parsing():

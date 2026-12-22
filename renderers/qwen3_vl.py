@@ -611,6 +611,8 @@ class Qwen3VLRenderer(TokenRenderer):
         if features is not None and image_hash is not None:
             item = {k: features[k] for k in ("pixel_values", "image_grid_thw")}
             em.add_media("image", image_hash, item, tokens=n)
+        else:
+            em.add_placeholder("image", part)
         em.special(self._vision_end)
 
     def _emit_media_content(

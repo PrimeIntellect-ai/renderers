@@ -32,9 +32,11 @@ import json
 import re
 from collections.abc import Mapping
 from datetime import datetime
+from dataclasses import replace
 from typing import Any
 
 from renderers.base import (
+    MediaPlaceholder,
     Message,
     MultiModalData,
     ParsedResponse,
@@ -185,6 +187,7 @@ class _TokenStream:
         self.indices: list[int] = []
         self.sampled: list[bool] = []
         self.content: list[bool] = []
+        self.media: list[MediaPlaceholder] = []
         self._pending: list[tuple[str, int, bool, bool]] = []
 
     def special(
@@ -239,6 +242,7 @@ class _TokenStream:
             is_content=content,
             message_roles=[m.get("role") or "" for m in messages],
             message_tool_names=extract_message_tool_names(messages),
+            media=self.media,
         )
 
 
@@ -330,6 +334,9 @@ class MuseGlimmerRenderer(TokenRenderer):
             elif isinstance(item, dict) and item.get("type") in _IMAGE_TYPES:
                 # The placeholder stands for caller-provided image data.
                 stream.special(self._patch, msg_idx, sampled=False, content=True)
+                stream.media.append(
+                    MediaPlaceholder("image", len(stream.tokens) - 1, item)
+                )
 
     @staticmethod
     def _text_of(content: Any) -> str:
@@ -899,4 +906,5 @@ class MuseGlimmerRenderer(TokenRenderer):
             is_content=ext.is_content,
             message_roles=ext.message_roles,
             message_tool_names=ext.message_tool_names,
+            media=[replace(m, offset=m.offset + len(previous)) for m in ext.media],
         )

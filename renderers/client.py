@@ -857,8 +857,10 @@ async def generate(
 _MEDIA_URL_TYPES = {
     "image": "image_url",
     "image_url": "image_url",
+    "input_image": "image_url",
     "audio": "audio_url",
     "audio_url": "audio_url",
+    "input_audio": "audio_url",
     "video": "video_url",
     "video_url": "video_url",
 }
@@ -870,6 +872,14 @@ def _token_usage(prompt_ids: list[int], completion_ids: list[int]) -> dict[str, 
         "completion_tokens": len(completion_ids),
         "total_tokens": len(prompt_ids) + len(completion_ids),
     }
+
+
+def _media_url(source: Any) -> Any:
+    if not isinstance(source, dict):
+        return source
+    if isinstance(source.get("data"), str):  # OpenAI's ``input_audio``
+        return f"data:audio/{source.get('format', 'wav')};base64,{source['data']}"
+    return source.get("url")
 
 
 def _content_parts(
@@ -899,7 +909,7 @@ def _content_parts(
             source = part.get(part_type)
             if source is None:
                 source = part.get(_MEDIA_URL_TYPES[part_type]) or part.get("url")
-            url = source.get("url") if isinstance(source, Mapping) else source
+            url = _media_url(source)
             if not isinstance(url, str) or not url:
                 raise ValueError(f"{part_type} content part is missing a URL")
             parts.append({"type": _MEDIA_URL_TYPES[part_type], "url": url})

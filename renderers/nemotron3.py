@@ -22,6 +22,7 @@ from typing import Any
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
+    MediaPlaceholder,
     Message,
     MultiModalData,
     ParsedResponse,
@@ -913,8 +914,11 @@ class Nemotron35Renderer(Nemotron3Renderer):
         messages: list[Message],
         *,
         process_multimodal: bool,
-    ) -> tuple[list[Message], list[tuple[dict[str, Any], int, str]]]:
+    ) -> tuple[
+        list[Message], list[tuple[dict[str, Any], int, str]], list[dict[str, Any]]
+    ]:
         transformed: list[Message] = []
+        raw_images: list[dict[str, Any]] = []
         processed_images: list[tuple[dict[str, Any], int, str]] = []
         for message in messages:
             copied = dict(message)
@@ -929,9 +933,11 @@ class Nemotron35Renderer(Nemotron3Renderer):
                         logical_content, [item[1] for item in current_images]
                     )
                     processed_images.extend(current_images)
+                else:
+                    raw_images.extend(image_parts)
                 copied["content"] = logical_content
             transformed.append(copied)
-        return transformed, processed_images
+        return transformed, processed_images, raw_images
 
     def render(
         self,
@@ -941,7 +947,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
         add_generation_prompt: bool = False,
         process_multimodal: bool = True,
     ) -> RenderedTokens:
-        transformed, processed_images = self._transform_multimodal_messages(
+        transformed, processed_images, raw_images = self._transform_multimodal_messages(
             messages, process_multimodal=process_multimodal
         )
 
@@ -950,6 +956,17 @@ class Nemotron35Renderer(Nemotron3Renderer):
             tools=tools,
             add_generation_prompt=add_generation_prompt,
         )
+        if raw_images:
+            offsets = [i for i, t in enumerate(rendered.token_ids) if t == self._image]
+            if len(offsets) != len(raw_images):
+                raise ValueError(
+                    "Nemotron image content must contain one <image> placeholder per image."
+                )
+            media = [
+                MediaPlaceholder("image", offset, part)
+                for offset, part in zip(offsets, raw_images)
+            ]
+            return replace(rendered, media=media)
         if not processed_images:
             return rendered
 

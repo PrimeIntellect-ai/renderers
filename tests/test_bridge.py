@@ -118,6 +118,48 @@ def _simulate_prior_turn(renderer, assistant=None):
     return prev_prompt, prev_completion
 
 
+@pytest.mark.parametrize(
+    "model",
+    [
+        "Qwen/Qwen3-8B",
+        "Qwen/Qwen3-4B-Thinking-2507",
+        "Qwen/Qwen3-30B-A3B-Thinking-2507",
+    ],
+)
+def test_qwen3_thinking_prefill_matches_template(model):
+    tokenizer, renderer = _load(model, "qwen3")
+    messages = [{"role": "user", "content": "Inspect the repository."}]
+    prompt = renderer.render_ids(messages, add_generation_prompt=True)
+    assert prompt == list(
+        tokenizer.apply_chat_template(
+            messages, add_generation_prompt=True, tokenize=True, return_dict=False
+        )
+    )
+    assistant = {
+        "role": "assistant",
+        "reasoning_content": "I should inspect the files.",
+        "content": "",
+        "tool_calls": [{"function": {"name": "bash", "arguments": {"command": "ls"}}}],
+    }
+    completed = renderer.render_ids([*messages, assistant])
+    assert completed[: len(prompt)] == prompt
+    completion = completed[len(prompt) : -1]
+    parsed = renderer.parse_response(completion, prompt_ids=prompt)
+    assert parsed.reasoning_content.strip() == assistant["reasoning_content"]
+    assert parsed.tool_calls[0].name == "bash"
+    observation = {"role": "tool", "content": "src tests pyproject.toml"}
+    bridge = renderer.bridge_to_next_turn(prompt, completion, [observation])
+    assert bridge is not None
+    expected = tokenizer.apply_chat_template(
+        [*messages, assistant, observation],
+        add_generation_prompt=True,
+        tokenize=True,
+        return_dict=False,
+    )
+    assert bridge.token_ids == list(expected)
+    assert not any(bridge.sampled_mask[len(prompt) + len(completion) :])
+
+
 def test_bridge_extends_prev_verbatim_on_clean_stop(br_renderer_all, br_model):
     prev_prompt, prev_completion = _simulate_prior_turn(br_renderer_all)
     new_messages = [{"role": "user", "content": "What's 2+2?"}]

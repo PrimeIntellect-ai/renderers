@@ -186,9 +186,8 @@ class Qwen3RendererConfig(BaseRendererConfig):
     _template_fields = frozenset({"enable_thinking"})
 
     enable_thinking: bool = True
-    """When ``True``, the generation prompt includes ``<think>`` so the
-    model continues into a thinking block. Mirrors the chat template's
-    ``enable_thinking`` kwarg.
+    """Allow thinking; Thinking-2507 models prefill ``<think>`` in the
+    generation prompt, while the original Qwen3 models emit it themselves.
 
     When ``False``, the renderer deliberately deviates from the template
     on historical assistant turns without ``reasoning_content``: the empty

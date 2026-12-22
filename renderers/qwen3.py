@@ -4,7 +4,7 @@ Key differences from Qwen3.5:
 - Content is always string (no list/multimodal support)
 - Tool calls use JSON format: {"name": "...", "arguments": ...}
 - Thinking blocks only inserted when loop.last OR reasoning_content present
-- Generation prompt does NOT add <think> by default
+- Generation prompt prefills <think> for the Thinking-2507 variants
 
 One documented deviation from the Jinja template: with
 ``enable_thinking=False`` the empty ``<think>\n\n</think>\n\n`` wrapper is
@@ -55,6 +55,11 @@ _TOOLS_FOOTER = (
     "</tool_call>"
 )
 
+_THINKING_PREFILL_MODELS = {
+    "Qwen/Qwen3-4B-Thinking-2507",
+    "Qwen/Qwen3-30B-A3B-Thinking-2507",
+}
+
 
 class Qwen3Renderer:
     """Deterministic message → token renderer for Qwen3 models."""
@@ -66,6 +71,11 @@ class Qwen3Renderer:
     ):
         self._tokenizer = tokenizer
         self.config = config or Qwen3RendererConfig()
+        self._thinking_prefill = ""
+        if not self.config.enable_thinking:
+            self._thinking_prefill = "<think>\n\n</think>\n\n"
+        elif getattr(tokenizer, "name_or_path", "") in _THINKING_PREFILL_MODELS:
+            self._thinking_prefill = "<think>\n"
         self.effective_thinking_retention = resolve_thinking_retention(
             self.config,
             "all" if not self.config.enable_thinking else "tool_cycle",
@@ -273,10 +283,7 @@ class Qwen3Renderer:
         if add_generation_prompt:
             emit_special(self._im_start, -1, is_sampled=False, is_content=False)
             emit_text("assistant\n", -1, is_sampled=False, is_content=False)
-            if not self.config.enable_thinking:
-                emit_text(
-                    "<think>\n\n</think>\n\n", -1, is_sampled=False, is_content=False
-                )
+            emit_text(self._thinking_prefill, -1, is_sampled=False, is_content=False)
 
         return RenderedTokens(
             token_ids=tokens,
@@ -458,8 +465,7 @@ class Qwen3Renderer:
 
         emit_special(self._im_start, -1)
         emit_text("assistant\n", -1)
-        if not self.config.enable_thinking:
-            emit_text("<think>\n\n</think>\n\n", -1)
+        emit_text(self._thinking_prefill, -1)
 
         total_len = len(previous_ids) + len(ext)
         return RenderedTokens(

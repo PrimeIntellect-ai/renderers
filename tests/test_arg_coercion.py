@@ -7,13 +7,14 @@ from unittest.mock import patch
 
 import pytest
 
-from renderers.base import ToolCallParseStatus, load_tokenizer
+from renderers.base import ToolCallParseStatus
 from renderers.parsing import _coerce_arg_value, parse_qwen35
+from tests.model_assets import load_test_tokenizer
 
 
 @pytest.fixture(scope="module")
 def tok():
-    return load_tokenizer("Qwen/Qwen3.5-9B")
+    return load_test_tokenizer("Qwen/Qwen3.5-9B")
 
 
 @pytest.mark.parametrize(
@@ -233,6 +234,7 @@ def _parse(tok, completion: str, *, tools=None):
     )
 
 
+@pytest.mark.model
 def test_qwen35_capital_true_for_boolean_is_ok_status(tok):
     parsed = _parse(
         tok,
@@ -258,6 +260,7 @@ def test_qwen35_capital_true_for_boolean_is_ok_status(tok):
     }
 
 
+@pytest.mark.model
 def test_qwen35_tolerates_missing_closing_parameter(tok):
     parsed = _parse(
         tok,
@@ -276,6 +279,7 @@ def test_qwen35_tolerates_missing_closing_parameter(tok):
     assert tc.arguments == {"path": "/", "max_depth": 2}
 
 
+@pytest.mark.model
 def test_qwen35_tolerates_unclosed_function(tok):
     parsed = _parse(
         tok,
@@ -291,6 +295,7 @@ def test_qwen35_tolerates_unclosed_function(tok):
     assert tc.arguments == {"path": "/"}
 
 
+@pytest.mark.model
 def test_qwen35_backoff_no_tool_call_markers(tok):
     parsed = _parse(
         tok,
@@ -310,12 +315,14 @@ def test_qwen35_backoff_no_tool_call_markers(tok):
     assert parsed.content == "sure, calling now.\n"
 
 
+@pytest.mark.model
 def test_qwen35_backoff_returns_no_calls_when_no_function_either(tok):
     parsed = _parse(tok, "just a chat reply", tools=_TOOLS_FROM_ISSUE)
     assert parsed.tool_calls == []
     assert parsed.content == "just a chat reply"
 
 
+@pytest.mark.model
 def test_qwen35_content_text_not_stripped(tok):
     parsed = _parse(
         tok,
@@ -332,6 +339,7 @@ def test_qwen35_content_text_not_stripped(tok):
     assert parsed.tool_calls[0].status == ToolCallParseStatus.OK
 
 
+@pytest.mark.model
 def test_qwen35_tool_call_id_matches_vllm_format(tok):
     parsed = _parse(
         tok,
@@ -356,6 +364,7 @@ def test_qwen35_tool_call_id_matches_vllm_format(tok):
     assert ids[0] != ids[1]
 
 
+@pytest.mark.model
 def test_qwen35_exception_fallback_returns_full_text(tok):
     completion = (
         "<tool_call>\n"
@@ -375,6 +384,7 @@ def test_qwen35_exception_fallback_returns_full_text(tok):
     assert "<function=filesystem_server_get_directory_tree>" in parsed.content
 
 
+@pytest.mark.model
 def test_qwen35_parameter_value_preserves_internal_whitespace(tok):
     parsed = _parse(
         tok,
@@ -392,6 +402,7 @@ def test_qwen35_parameter_value_preserves_internal_whitespace(tok):
     assert tc.arguments == {"path": "  /etc  "}
 
 
+@pytest.mark.model
 @pytest.mark.parametrize(
     "schema,raw",
     [
@@ -418,6 +429,7 @@ def test_qwen35_nonfinite_arguments_preserve_text_and_flag_invalid(tok, schema, 
     assert call.arguments == {"x": raw}
 
 
+@pytest.mark.model
 @pytest.mark.parametrize(
     "schema", [None, {"type": "string"}, {"type": ["number", "string"]}]
 )
@@ -432,6 +444,7 @@ def test_qwen35_nonfinite_text_with_string_schema_is_ok(tok, schema):
     assert parsed.tool_calls[0].arguments == {"x": "NaN"}
 
 
+@pytest.mark.model
 @pytest.mark.parametrize(
     "body,status",
     [

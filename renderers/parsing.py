@@ -9,6 +9,7 @@ import json
 import math
 import re
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from renderers.base import (
@@ -26,13 +27,60 @@ from renderers.tagged import (
     scan_tagged_response,
 )
 
-_FUNCTION_BLOCK_RE = re.compile(
-    r"<function=(.*?)</function>|<function=(.*)$", re.DOTALL
+_LAGUNA_ARG_RE = re.compile(
+    r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", re.DOTALL
 )
-_PARAMETER_BLOCK_RE = re.compile(
-    r"<parameter=(.*?)(?:</parameter>|(?=<parameter=)|(?=</function>)|$)",
-    re.DOTALL,
-)
+_MINIMAX_NAME_RE = re.compile(r'\s+name="([^"]+)">')
+# A parameter tag in the middle of a line is text inside an argument.
+_TAG_START_RE = re.compile(r"(?:^|[\n>])[ \t]*\Z")
+
+
+def _split_calls(
+    text: str, call: tuple[str, str], parameter: tuple[str, str]
+) -> list[tuple[str, bool]]:
+    """Return the text of each call in ``text``, and whether it is closed.
+
+    ``call`` and ``parameter`` are the opening and closing tag. If the next
+    parameter tag closes one, a call tag is part of that argument. Otherwise an
+    opening tag starts the next call, also when the last one was not closed.
+    """
+    tags = [*re.finditer("|".join(map(re.escape, (*call, *parameter))), text)]
+    call_tags = []
+    in_argument = False
+    for tag in reversed(tags):
+        if tag[0] == parameter[1]:
+            in_argument = True
+        elif tag[0] == parameter[0]:
+            before = text[max(0, tag.start() - 16) : tag.start()]
+            if _TAG_START_RE.search(before):
+                in_argument = False
+        elif not in_argument:
+            call_tags.append(tag)
+
+    calls = []
+    start: int | None = None
+    for tag in reversed(call_tags):
+        if start is not None:
+            calls.append((text[start : tag.start()], tag[0] == call[1]))
+        start = tag.end() if tag[0] == call[0] else None
+    if start is not None:
+        calls.append((text[start:], False))
+    return calls
+
+
+def _parameter_re(opening: str, params: Mapping[str, Any]) -> re.Pattern[str]:
+    """Match ``(name, value)`` pairs. ``opening`` has ``%s`` for the name.
+
+    A parameter without its closing tag ends where the next one starts, or with
+    the call. A tag that names no parameter of the tool is text, and so is one
+    in the middle of a line.
+    """
+    known = "|".join(map(re.escape, params)) or "[^<>]*"
+    next_tag = f"(?=[ \\t]*{opening % f'(?:{known})'})"
+    return re.compile(
+        f"{opening % '([^<>]*)'}(.*?)(?:</parameter>|(?:\\n|(?<=>)){next_tag}|\\n?\\Z)",
+        re.DOTALL,
+    )
 
 
 # Schema coercion follows vLLM v0.32.0:
@@ -336,25 +384,20 @@ def parse_qwen3(
                         parsed.get("arguments", {}) if isinstance(parsed, dict) else {}
                     )
                     if not name:
-                        tool_calls.append(
-                            ParsedToolCall(
-                                raw=tc_text,
-                                name=None,
-                                arguments=arguments,
-                                token_span=span,
-                                status=ToolCallParseStatus.MISSING_NAME,
-                            )
-                        )
+                        status = ToolCallParseStatus.MISSING_NAME
+                    elif not isinstance(name, str) or not isinstance(arguments, dict):
+                        status = ToolCallParseStatus.MALFORMED_STRUCTURE
                     else:
-                        tool_calls.append(
-                            ParsedToolCall(
-                                raw=tc_text,
-                                name=name,
-                                arguments=arguments,
-                                token_span=span,
-                                status=ToolCallParseStatus.OK,
-                            )
+                        status = ToolCallParseStatus.OK
+                    tool_calls.append(
+                        ParsedToolCall(
+                            raw=tc_text,
+                            name=name if name and isinstance(name, str) else None,
+                            arguments=arguments,
+                            token_span=span,
+                            status=status,
                         )
+                    )
                 i = end + 1
             else:
                 i += 1
@@ -519,9 +562,9 @@ def _parse_xml_function_blocks(
 ) -> list[ParsedToolCall]:
     """Recover function blocks; sibling calls share the enclosing token span."""
     tool_calls: list[ParsedToolCall] = []
-    for match in _FUNCTION_BLOCK_RE.finditer(text):
-        closed_body, open_body = match.groups()
-        body = closed_body if closed_body is not None else (open_body or "")
+    for body, closed in _split_calls(
+        text, ("<function=", "</function>"), ("<parameter=", "</parameter>")
+    ):
         name, separator, params_text = body.partition(">")
         if not separator or "<" in name:
             tool_calls.append(
@@ -537,17 +580,15 @@ def _parse_xml_function_blocks(
         params = param_index.get(name, {})
         arguments: dict = {}
         any_fallback = False
-        for capture in _PARAMETER_BLOCK_RE.findall(params_text):
-            arg_name, separator, arg_value = capture.partition(">")
-            if not separator:
-                continue
+        parameter_re = _parameter_re("<parameter=%s>", params)
+        for arg_name, arg_value in parameter_re.findall(params_text):
             arg_value = arg_value.removeprefix("\n").removesuffix("\n")
             value, used_fallback = _coerce_arg_value(arg_value, params.get(arg_name))
             arguments[arg_name] = value
             any_fallback = any_fallback or used_fallback
 
         # Truncation takes precedence over argument parsing errors.
-        if wrapper_unclosed or closed_body is None:
+        if wrapper_unclosed or not closed:
             status = ToolCallParseStatus.UNCLOSED_BLOCK
         elif not name:
             status = ToolCallParseStatus.MISSING_NAME
@@ -1187,8 +1228,6 @@ def _parse_laguna_xs2_tool_calls(
     key/value regex allows optional whitespace between the tags, so both
     layouts parse identically.
     """
-    import re
-
     tool_calls: list[ParsedToolCall] = []
     i = 0
     while i < len(ids):
@@ -1218,11 +1257,7 @@ def _parse_laguna_xs2_tool_calls(
             params = param_index.get(name, {})
             arguments: dict = {}
             any_json_fallback = False
-            for m in re.finditer(
-                r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>",
-                args_section,
-                re.DOTALL,
-            ):
+            for m in _LAGUNA_ARG_RE.finditer(args_section):
                 k = m.group(1).strip()
                 v = m.group(2)
                 value, used_fallback = _coerce_arg_value(v, params.get(k))
@@ -1341,8 +1376,6 @@ def _parse_deepseek_tool_calls(
     section_offset: int,
 ) -> list[ParsedToolCall]:
     """Parse DeepSeek V3-style tool calls from token IDs."""
-    import re
-
     tool_calls: list[ParsedToolCall] = []
 
     section_start = _find(ids, tc_begin_id)
@@ -1412,6 +1445,8 @@ def _parse_deepseek_tool_calls(
                 status = ToolCallParseStatus.MISSING_NAME
             elif invalid_json:
                 status = ToolCallParseStatus.INVALID_JSON
+            elif not isinstance(arguments, dict):
+                status = ToolCallParseStatus.MALFORMED_STRUCTURE
             else:
                 status = ToolCallParseStatus.OK
 
@@ -1498,8 +1533,6 @@ def _parse_deepseek_v4_tool_call(
     region: TaggedToolBlock, invoke_tag: str, parameter_tag: str
 ) -> ParsedToolCall:
     """Convert one DSML attempt; the shared grammar owns its boundaries."""
-    import re
-
     invoke_end = f"</{invoke_tag}>"
     parameter = re.escape(parameter_tag)
     parameter_pattern = re.compile(
@@ -1594,8 +1627,6 @@ def parse_minimax(
     prefilled_thinking: bool = False,
 ) -> ParsedResponse:
     """Parse MiniMax M2 completion tokens."""
-    import re
-
     ids = _strip_stop_tokens(token_ids, stop_ids)
     boundary = scan_reasoning(
         tokenizer,
@@ -1648,56 +1679,50 @@ def parse_minimax(
                 block_text = _decode(tokenizer, ids[i + 1 : end])
                 span = (parse_offset + i, parse_offset + end + 1)
 
-                invokes = list(
-                    re.finditer(
-                        r'<invoke name="([^"]+)">(.*?)</invoke>',
-                        block_text,
-                        re.DOTALL,
-                    )
+                invokes = _split_calls(
+                    block_text,
+                    ("<invoke", "</invoke>"),
+                    ("<parameter name=", "</parameter>"),
                 )
-                if not invokes:
-                    # Block exists but contains no <invoke> — model emitted
-                    # the wrapper without a usable body.
-                    tool_calls.append(
-                        ParsedToolCall(
-                            raw=block_text,
-                            token_span=span,
-                            status=ToolCallParseStatus.MALFORMED_STRUCTURE,
-                        )
-                    )
-                else:
-                    for invoke_match in invokes:
-                        name = invoke_match.group(1)
-                        body = invoke_match.group(2)
-                        params = param_index.get(name, {})
-                        arguments: dict = {}
-                        any_json_fallback = False
-                        for pm in re.finditer(
-                            r'<parameter name="([^"]+)">(.*?)</parameter>',
-                            body,
-                            re.DOTALL,
-                        ):
-                            pname = pm.group(1)
-                            pval = pm.group(2)
-                            value, used_fallback = _coerce_arg_value(
-                                pval, params.get(pname)
-                            )
-                            arguments[pname] = value
-                            any_json_fallback = any_json_fallback or used_fallback
+                # Without an <invoke>, the block as a whole is malformed.
+                for body, closed in invokes or [(block_text, True)]:
+                    header = _MINIMAX_NAME_RE.match(body)
+                    if header is None:
                         tool_calls.append(
                             ParsedToolCall(
                                 raw=block_text,
-                                name=name,
-                                arguments=arguments,
-                                # All invokes in a block share the wrapper span.
                                 token_span=span,
-                                status=(
-                                    ToolCallParseStatus.INVALID_JSON
-                                    if any_json_fallback
-                                    else ToolCallParseStatus.OK
-                                ),
+                                status=ToolCallParseStatus.MALFORMED_STRUCTURE,
                             )
                         )
+                        continue
+                    name = header[1]
+                    params = param_index.get(name, {})
+                    arguments: dict = {}
+                    any_json_fallback = False
+                    parameter_re = _parameter_re('<parameter name="%s">', params)
+                    for pname, pval in parameter_re.findall(body, header.end()):
+                        value, used_fallback = _coerce_arg_value(
+                            pval, params.get(pname)
+                        )
+                        arguments[pname] = value
+                        any_json_fallback = any_json_fallback or used_fallback
+                    if not closed:
+                        status = ToolCallParseStatus.UNCLOSED_BLOCK
+                    elif any_json_fallback:
+                        status = ToolCallParseStatus.INVALID_JSON
+                    else:
+                        status = ToolCallParseStatus.OK
+                    tool_calls.append(
+                        ParsedToolCall(
+                            raw=block_text,
+                            name=name,
+                            arguments=arguments,
+                            # All invokes in a block share the wrapper span.
+                            token_span=span,
+                            status=status,
+                        )
+                    )
                 i = end + 1
             else:
                 i += 1
@@ -1894,6 +1919,8 @@ def _parse_kimi_k2_tool_calls(
                 status = ToolCallParseStatus.MISSING_NAME
             elif invalid_json:
                 status = ToolCallParseStatus.INVALID_JSON
+            elif not isinstance(arguments, dict):
+                status = ToolCallParseStatus.MALFORMED_STRUCTURE
             else:
                 status = ToolCallParseStatus.OK
 
@@ -1973,8 +2000,6 @@ def parse_gpt_oss(
     - commentary with to=functions.*  → tool_calls (JSON arguments)
     - commentary without recipient  → content (preamble text)
     """
-    import re
-
     # Only <|return|> terminates the whole turn. <|call|> closes an
     # individual tool-call commentary block — a single turn may contain
     # several, so we must NOT truncate at the first <|call|>.
@@ -2027,6 +2052,8 @@ def parse_gpt_oss(
                     status = ToolCallParseStatus.UNCLOSED_BLOCK
                 elif not tool_name:
                     status = ToolCallParseStatus.MISSING_NAME
+                elif not isinstance(arguments, dict):
+                    status = ToolCallParseStatus.MALFORMED_STRUCTURE
                 else:
                     status = ToolCallParseStatus.OK
                 tool_calls.append(
@@ -2086,9 +2113,8 @@ def parse_llama_3(
     The Llama-3 chat template emits tool calls as a single JSON blob in
     the assistant body — ``{"name": "...", "parameters": {...}}`` — with
     no surrounding XML tags or special tokens. Plain replies are just
-    text. We detect the tool-call shape with a strict starts-with-``{``
-    + parses-as-dict-with-name-key check; anything else is treated as
-    content. Llama-3 doesn't have a built-in reasoning channel, so
+    text. Only a JSON object with a string ``name`` and a ``parameters`` or
+    ``arguments`` key is a tool call; anything else is content. Llama-3 doesn't have a built-in reasoning channel, so
     ``reasoning_content`` is always ``None``.
 
     Unlike the delimiter-based formats (Qwen/GLM), the tool call has no
@@ -2116,18 +2142,26 @@ def parse_llama_3(
             parsed = json.loads(text)
         except json.JSONDecodeError:
             parsed = None
-        if isinstance(parsed, dict) and parsed.get("name"):
-            arguments = parsed.get("parameters", parsed.get("arguments", {}))
+        # Require the arguments key too: any other JSON answer may have a "name".
+        # The template writes "parameters"; vLLM reads "arguments" first.
+        call = parsed if isinstance(parsed, dict) else {}
+        name = call.get("name")
+        key = "arguments" if "arguments" in call else "parameters"
+        if name and isinstance(name, str) and key in call:
             return ParsedResponse(
                 content="",
                 reasoning_content=None,
                 tool_calls=[
                     ParsedToolCall(
                         raw=text,
-                        name=parsed["name"],
-                        arguments=arguments,
+                        name=name,
+                        arguments=call[key],
                         token_span=(body_start, len(ids)),
-                        status=ToolCallParseStatus.OK,
+                        status=(
+                            ToolCallParseStatus.OK
+                            if isinstance(call[key], dict)
+                            else ToolCallParseStatus.MALFORMED_STRUCTURE
+                        ),
                     )
                 ],
             )
@@ -2292,6 +2326,8 @@ def _build_inkling_tool_call(
         status = ToolCallParseStatus.INVALID_JSON
     elif fn_name is None:
         status = ToolCallParseStatus.MISSING_NAME
+    elif not isinstance(arguments, dict):
+        status = ToolCallParseStatus.MALFORMED_STRUCTURE
     else:
         status = ToolCallParseStatus.OK
 

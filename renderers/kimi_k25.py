@@ -548,6 +548,8 @@ def _parse_kimi_k2_response(
                     status = ToolCallParseStatus.MISSING_NAME
                 elif invalid_json:
                     status = ToolCallParseStatus.INVALID_JSON
+                elif not isinstance(arguments, dict):
+                    status = ToolCallParseStatus.MALFORMED_STRUCTURE
                 else:
                     status = ToolCallParseStatus.OK
                 tool_calls.append(

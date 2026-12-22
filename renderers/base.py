@@ -1048,6 +1048,7 @@ MODEL_RENDERER_MAP: dict[str, str] = {
     "zai-org/GLM-4.5-Air": "glm-4.5",
     # MiniMax.
     "MiniMaxAI/MiniMax-M2": "minimax-m2",
+    "MiniMaxAI/MiniMax-M2.1": "minimax-m2",
     "MiniMaxAI/MiniMax-M2.5": "minimax-m2",
     # DeepSeek V3 (non-reasoning).
     "deepseek-ai/DeepSeek-V3": "deepseek-v3",

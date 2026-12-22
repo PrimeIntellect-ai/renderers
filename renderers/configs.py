@@ -894,14 +894,16 @@ class Llama3RendererConfig(BaseRendererConfig):
 
 
 class MiniMaxM2RendererConfig(BaseRendererConfig):
-    """MiniMax M2 / M2.5 renderer config."""
+    """MiniMax M2 / M2.1 / M2.5 renderer config."""
 
     name: Literal["minimax-m2"] = "minimax-m2"
     _template_fields = frozenset({"model_identity"})
 
-    model_identity: str = "You are a helpful assistant. Your name is MiniMax-M2.5 and is built by MiniMax."
-    """Fallback persona used when no system message is supplied. Mirrors
-    the chat template's ``model_identity`` Jinja variable."""
+    model_identity: str | None = None
+    """Persona used when there is no system message, as the chat template's
+    ``model_identity`` variable. By default it is the checkpoint's own: M2's and
+    M2.1's for a tokenizer loaded under their official name, otherwise M2.5's.
+    """
 
 
 class Nemotron3RendererConfig(BaseRendererConfig):

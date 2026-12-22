@@ -561,7 +561,7 @@ def _harmony_messages(
         if content:
             out.append(
                 Message.from_role_and_content(Role.ASSISTANT, content).with_channel(
-                    "final"
+                    "commentary" if tool_calls else "final"
                 )
             )
         for tool_call in tool_calls:
@@ -576,6 +576,7 @@ def _harmony_messages(
                 Message.from_role_and_content(Role.ASSISTANT, arguments)
                 .with_channel("commentary")
                 .with_recipient(name)
+                .with_content_type("json")
             )
         if not content and not tool_calls and not reasoning:
             out.append(

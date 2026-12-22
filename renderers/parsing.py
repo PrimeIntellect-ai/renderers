@@ -740,17 +740,19 @@ def _parse_qwen4_tool_calls(
                 )
                 arguments[arg_name] = value
                 any_json_fallback = any_json_fallback or used_fallback
+            if not name:
+                status = ToolCallParseStatus.MISSING_NAME
+            elif any_json_fallback:
+                status = ToolCallParseStatus.INVALID_JSON
+            else:
+                status = ToolCallParseStatus.OK
             tool_calls.append(
                 ParsedToolCall(
                     raw=block_text,
-                    name=name,
+                    name=name or None,
                     arguments=arguments,
                     token_span=span,
-                    status=(
-                        ToolCallParseStatus.INVALID_JSON
-                        if any_json_fallback
-                        else ToolCallParseStatus.OK
-                    ),
+                    status=status,
                 )
             )
             i = end + 1
@@ -1875,29 +1877,30 @@ def _parse_kimi_k2_tool_calls(
     i = 0
     while i < len(ids):
         if ids[i] == tc_begin_id:
+            # A call never reaches into the next one.
+            next_call = _find(ids, tc_begin_id, i + 1)
+            limit = len(ids) if next_call == -1 else next_call
+            tc_end = _find(ids, tc_end_id, i + 1)
+            unclosed = tc_end == -1 or tc_end > limit
+            if unclosed:
+                tc_end = limit
+            next_i = tc_end if unclosed else tc_end + 1
             arg_begin = _find(ids, tc_arg_begin_id, i + 1)
-            if arg_begin == -1:
-                raw = _decode(tokenizer, ids[i + 1 :])
+            if arg_begin == -1 or arg_begin > tc_end:
                 tool_calls.append(
                     ParsedToolCall(
-                        raw=raw,
-                        token_span=(section_offset + i, section_offset + len(ids)),
+                        raw=_decode(tokenizer, ids[i + 1 : tc_end]),
+                        token_span=(section_offset + i, section_offset + next_i),
                         status=ToolCallParseStatus.MALFORMED_STRUCTURE,
                     )
                 )
-                break
-            tc_end = _find(ids, tc_end_id, arg_begin + 1)
-            unclosed = tc_end == -1
-            if tc_end == -1:
-                tc_end = len(ids)
+                i = next_i
+                continue
 
             raw_id = _decode(tokenizer, ids[i + 1 : arg_begin]).strip()
             args_str = _decode(tokenizer, ids[arg_begin + 1 : tc_end]).strip()
             block_text = _decode(tokenizer, ids[i + 1 : tc_end])
-            span = (
-                section_offset + i,
-                section_offset + tc_end + (0 if unclosed else 1),
-            )
+            span = (section_offset + i, section_offset + next_i)
 
             name_part = raw_id.split(":", 1)[0]
             if "." in name_part:
@@ -1934,9 +1937,7 @@ def _parse_kimi_k2_tool_calls(
                     id=raw_id or None,
                 )
             )
-            i = tc_end + 1
-            if unclosed:
-                break
+            i = next_i
         else:
             i += 1
     return tool_calls

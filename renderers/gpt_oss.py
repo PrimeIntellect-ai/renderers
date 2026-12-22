@@ -729,9 +729,12 @@ class GptOssRenderer:
         """Convert an assistant message to harmony messages.
 
         Layout:
-          - text content (if any)      → final channel
+          - text content (if any)      → final channel, or commentary next
+                                         to a tool call
           - each tool_call             → commentary channel,
-                                         recipient=functions.<name>
+                                         recipient=functions.<name>, type json
+
+        This is what vLLM does with a chat request.
 
         Default: ``reasoning_content`` is NOT emitted — harmony strips
         analysis-channel messages from history-style rendering. Per-turn
@@ -744,6 +747,7 @@ class GptOssRenderer:
         ``thinking_retention``.
         """
         out: list[HarmonyMessage] = []
+        tool_calls = msg.get("tool_calls") or []
 
         if preserve_thinking:
             reasoning = message_reasoning(msg)
@@ -768,10 +772,9 @@ class GptOssRenderer:
 
         if text:
             m = HarmonyMessage.from_role_and_content(Role.ASSISTANT, text)
-            m = m.with_channel("final")
+            m = m.with_channel("commentary" if tool_calls else "final")
             out.append(m)
 
-        tool_calls = msg.get("tool_calls") or []
         for tc in tool_calls:
             fn = tc.get("function") or tc
             name = fn.get("name", "")
@@ -779,6 +782,7 @@ class GptOssRenderer:
             recipient = name if name.startswith("functions.") else f"functions.{name}"
             m = HarmonyMessage.from_role_and_content(Role.ASSISTANT, args)
             m = m.with_channel("commentary").with_recipient(recipient)
+            m = m.with_content_type("json")
             out.append(m)
 
         # Empty assistant (no text and no tool_calls) — emit an empty

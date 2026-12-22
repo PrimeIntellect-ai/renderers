@@ -773,7 +773,7 @@ class InklingRenderer:
         if not isinstance(func, dict):
             func = tc if isinstance(tc, dict) else {}
         name = func.get("name") or ""
-        args = func.get("arguments", {})
+        args = func.get("arguments") or {}
         if isinstance(args, str):
             try:
                 args = json.loads(args)

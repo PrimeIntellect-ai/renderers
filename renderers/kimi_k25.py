@@ -28,6 +28,7 @@ from typing import Any
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
+    attribute_text_segments,
     Message,
     MultiModalData,
     ParsedResponse,
@@ -1277,6 +1278,7 @@ class KimiK25Renderer:
         emit_image=None,
         is_sampled: bool,
         is_content: bool = True,
+        prefix: str = "",
     ) -> None:
         """Emit message content, handling strings, multipart lists, and (when
         ``emit_image`` is supplied) image parts.
@@ -1292,52 +1294,38 @@ class KimiK25Renderer:
         produce the template's ``...<|media_end|>\\n<|media_begin|>...``
         pattern without an inter-image separator here.
 
+        Text is tokenized in one pass, as in the template, together with
+        ``prefix``: template text that comes right before the content.
+
         ``is_content`` propagates to text emits and to the
         ``<|media_pad|>`` body token of each image; the surrounding
         media wrap tokens are always scaffold (handled by ``emit_image``).
         """
-        if content is None:
-            return
+        segments = [(prefix, False)]
+
+        def flush() -> None:
+            for token_id, body in attribute_text_segments(self._tokenizer, segments):
+                emit_ids([token_id], msg_idx, is_sampled=is_sampled, is_content=body)
+            segments.clear()
+
         if isinstance(content, str):
-            emit_text(content, msg_idx, is_sampled=is_sampled, is_content=is_content)
-            return
-        if isinstance(content, list):
-            for part in content:
-                if not isinstance(part, dict):
-                    continue
-                ptype = part.get("type")
-                is_image = _is_image_part(part)
-                is_video = _is_video_part(part)
-                if is_image:
-                    if emit_image is None:
-                        # Silently drop — caller didn't opt into multimodal.
-                        continue
+            content = [{"type": "text", "text": content}]
+        for part in content if isinstance(content, list) else []:
+            if not isinstance(part, dict):
+                continue
+            if _is_video_part(part):
+                raise NotImplementedError(
+                    "Video parts are not yet supported by KimiK25Renderer."
+                )
+            if _is_image_part(part):
+                if emit_image is not None:  # else the caller is text-only
+                    flush()
                     emit_image(
                         part, msg_idx, is_sampled=is_sampled, is_content=is_content
                     )
-                    continue
-                if is_video:
-                    raise NotImplementedError(
-                        "Video parts are not yet supported by KimiK25Renderer."
-                    )
-                if ptype == "text":
-                    emit_text(
-                        part.get("text", ""),
-                        msg_idx,
-                        is_sampled=is_sampled,
-                        is_content=is_content,
-                    )
-                elif ptype == "thinking":
-                    # Thinking parts in non-assistant roles are rendered as text
-                    thinking = part.get("thinking", "")
-                    if thinking:
-                        emit_text(
-                            f"<think>{thinking}</think>",
-                            msg_idx,
-                            is_sampled=is_sampled,
-                            is_content=is_content,
-                        )
-                # Other part types are silently skipped
+            elif part.get("type") == "text":
+                segments.append((part.get("text", ""), is_content))
+        flush()
 
     def _generation_prompt_ids(self) -> list[int]:
         think = "<think>" if self.config.thinking else "<think></think>"
@@ -1495,21 +1483,14 @@ class KimiK25Renderer:
         # of …\n`` header is template-synthesised scaffold; the
         # ``content`` body bytes get ``is_content=True``.
         tool_call_id = msg.get("tool_call_id") or ""
-        emit_text(
-            f"## Return of {tool_call_id}\n",
+        self._emit_content(
+            msg.get("content"),
             msg_idx,
+            emit_special,
+            emit_text,
+            emit_ids,
+            emit_image=emit_image,
             is_sampled=False,
-            is_content=False,
+            is_content=True,
+            prefix=f"## Return of {tool_call_id}\n",
         )
-        content = msg.get("content")
-        if content is not None:
-            self._emit_content(
-                content,
-                msg_idx,
-                emit_special,
-                emit_text,
-                emit_ids,
-                emit_image=emit_image,
-                is_sampled=False,
-                is_content=True,
-            )

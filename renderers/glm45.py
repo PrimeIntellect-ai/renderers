@@ -490,12 +490,8 @@ class GLM45Renderer:
         if isinstance(given := message_reasoning(msg), str):
             reasoning_content = given
         elif "</think>" in content:
-            before, after = content.split("</think>", 1)
-            if "<think>" in before:
-                reasoning_content = before.split("<think>")[-1].lstrip("\n")
-            else:
-                reasoning_content = before.lstrip("\n")
-            reasoning_content = reasoning_content.rstrip("\n")
+            before, *_, after = content.split("</think>")
+            reasoning_content = before.split("<think>")[-1].strip("\n")
             content = after.lstrip("\n")
 
         # The generation prompt is only ``<|assistant|>`` when thinking, so the

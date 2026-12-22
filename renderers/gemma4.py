@@ -564,13 +564,17 @@ class Gemma4Renderer(TokenRenderer):
 
     def render_order(self, messages: list[Message]) -> list[int] | None:
         """See :func:`renderers.render_order`."""
-        # The results of tool calls come between the calls and the message's text.
-        split = any(
-            message.get("tool_calls") and message.get("content")
-            for message, following in pairwise(messages)
-            if following.get("role") == "tool"
-        )
-        return None if split else list(range(len(messages)))
+        # Tool results come between the calls and the rest of a message: its text,
+        # and the end of the turn unless the next assistant message continues it.
+        for i, (message, following) in enumerate(pairwise(messages)):
+            if message.get("tool_calls") and following.get("role") == "tool":
+                later = (m.get("role") for m in messages[i + 1 :])
+                next_role = next(
+                    (role for role in later if role != "tool"), "assistant"
+                )
+                if message.get("content") or next_role != "assistant":
+                    return None
+        return list(range(len(messages)))
 
     def _render_messages(
         self,
@@ -949,7 +953,9 @@ class Gemma4Renderer(TokenRenderer):
             tool_start_closes_reasoning=True,
         )
         if boundary.is_open:
-            reasoning = self._thought(boundary.text or "")
+            text = boundary.text or ""
+            # The prompt has the label already if it opened the channel.
+            reasoning = text.strip() if prefilled_thinking else self._thought(text)
             return ParsedResponse(
                 content="",
                 reasoning_content=reasoning,

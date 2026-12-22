@@ -267,6 +267,10 @@ def test_the_thought_label_is_never_reasoning():
         renderer.parse_response(ids[:n]).reasoning_content for n in range(1, 5)
     ]
     assert reasoning == ["", "", "", "Hm"]
+    # Here the prompt has written the label, so this is what the model thinks.
+    prompt = tokenizer.encode("<|channel>thought\n", add_special_tokens=False)
+    parsed = renderer.parse_response(ids[1:2], prompt_ids=prompt)
+    assert (parsed.reasoning_content, parsed.reasoning_complete) == ("thought", False)
 
 
 def test_no_order_if_results_split_a_message():
@@ -276,6 +280,7 @@ def test_no_order_if_results_split_a_message():
     result = {"role": "tool", "tool_call_id": "a", "content": "sunny"}
     user = {"role": "user", "content": "Weather?"}
     assert render_order(renderer, [user, message, result]) == [0, 1, 2]
+    assert render_order(renderer, [user, message, result, user]) is None
     message = {**message, "content": "Let me check."}
     assert render_order(renderer, [user, message, result]) is None
 

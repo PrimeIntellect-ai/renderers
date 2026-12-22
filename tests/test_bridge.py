@@ -416,6 +416,7 @@ def test_bridge_matches_full_render(model, cut_off):
     )
 
 
+@pytest.mark.model
 @pytest.mark.parametrize("effort", [{"low_effort": True}, {"medium_effort": True}])
 def test_nemotron_bridges_tool_results_with_an_effort_hint(effort):
     """The hint is in the last user message, which a tool result does not change."""

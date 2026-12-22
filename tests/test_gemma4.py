@@ -274,6 +274,12 @@ def test_the_thought_label_is_never_reasoning():
     # A thought that the completion opens has its own label.
     parsed = renderer.parse_response(ids, prompt_ids=prompt)
     assert (parsed.reasoning_content, parsed.reasoning_complete) == ("Hm.", False)
+    # But not if it continues the thought of the prompt first.
+    ids = tokenizer.encode(
+        "thought\nHm.<channel|><|channel>thought\nSo", add_special_tokens=False
+    )
+    parsed = renderer.parse_response(ids, prompt_ids=prompt)
+    assert parsed.reasoning_content.startswith("thought\nHm.")
 
 
 def test_no_order_if_results_split_a_message():

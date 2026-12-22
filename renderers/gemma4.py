@@ -954,8 +954,8 @@ class Gemma4Renderer(TokenRenderer):
         )
         if boundary.is_open:
             text = boundary.text or ""
-            # The prompt has the label already if it opened this channel.
-            labeled = not prefilled_thinking or self._channel_start in ids
+            # The prompt has the label already if the text continues its channel.
+            labeled = not prefilled_thinking or ids[:1] == [self._channel_start]
             reasoning = self._thought(text) if labeled else text.strip()
             return ParsedResponse(
                 content="",

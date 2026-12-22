@@ -242,7 +242,7 @@ class MultiModalData:
 
 @dataclass(frozen=True)
 class MediaPlaceholder:
-    """An image or audio clip in a render with ``process_multimodal=False``.
+    """An image, audio clip or video in a render with ``process_multimodal=False``.
 
     ``offset`` is the index of the one token that stands for it. The inference
     engine replaces that token with as many as the media needs. ``part`` is the

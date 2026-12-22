@@ -39,6 +39,7 @@ from renderers.configs import (
     GLM53RendererConfig,
 )
 from renderers.parsing import parse_glm
+from renderers.qwen3_vl import IMAGE_TYPES
 from renderers.stream import TokenRenderer, TokenStream
 
 _TOOLS_HEADER = (
@@ -884,7 +885,6 @@ class GLM53Renderer(GLM5Renderer):
             )
 
 
-_IMAGE_TYPES = ("image", "image_url")
 _UNSUPPORTED_MEDIA_TYPES = ("video", "video_url", "audio", "audio_url", "input_audio")
 
 
@@ -948,7 +948,7 @@ class GLM53FlashRenderer(GLM53Renderer):
             raise NotImplementedError(
                 f"GLM53FlashRenderer does not support {kind!r} content"
             )
-        if kind in _IMAGE_TYPES:
+        if kind in IMAGE_TYPES:
             if role not in ("system", "user", "tool"):
                 raise NotImplementedError(
                     f"GLM53FlashRenderer does not support images in {role!r} messages"
@@ -986,7 +986,7 @@ class GLM53FlashRenderer(GLM53Renderer):
                 continue
             elif item.get("type") == "text":
                 text += item.get("text", "")
-            elif item.get("type") in _IMAGE_TYPES:
+            elif item.get("type") in IMAGE_TYPES:
                 out.text(text, msg_idx, is_content=True)
                 text = ""
                 # The placeholder stands for caller-provided image data (body

@@ -19,7 +19,6 @@ a native transformers class, so it loads with **no** ``trust_remote_code``.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -42,24 +41,6 @@ from renderers.inkling_messages import InklingMessageRenderer
 from renderers.parsing import parse_inkling
 from renderers.qwen3_vl import _image_hash, _load_pil_image, _store_image
 from renderers.stream import TokenStream
-
-
-def _load_inkling_image(part: Any):
-    """Resolve Inkling's ``input_image`` alias before shared image loading."""
-    if isinstance(part, Mapping) and part.get("type") == "input_image":
-        normalized = dict(part)
-        raw = normalized.get("input_image")
-        if isinstance(raw, Mapping):
-            for key in ("image", "image_url", "url", "path"):
-                if key in raw:
-                    normalized[key] = raw[key]
-                    break
-            else:
-                normalized["image"] = raw
-        else:
-            normalized["image"] = raw
-        part = normalized
-    return _load_pil_image(part)
 
 
 def _load_audio(part: Any) -> tuple[np.ndarray, int]:
@@ -294,7 +275,7 @@ class InklingRenderer(InklingMessageRenderer):
                 )
             return
         if kind == "image":
-            image = _load_inkling_image(part)
+            image = _load_pil_image(part)
             media_hash = _image_hash(image)
             features, n = self._process_image(image, media_hash)
             marker, pad, keys = self._content_image, self._image_pad, ["pixel_values"]

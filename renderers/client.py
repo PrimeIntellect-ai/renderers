@@ -875,7 +875,7 @@ def _token_usage(prompt_ids: list[int], completion_ids: list[int]) -> dict[str, 
 
 
 def _media_url(source: Any) -> Any:
-    if not isinstance(source, dict):
+    if not isinstance(source, Mapping):
         return source
     if isinstance(source.get("data"), str):  # OpenAI's ``input_audio``
         return f"data:audio/{source.get('format', 'wav')};base64,{source['data']}"

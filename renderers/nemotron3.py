@@ -45,7 +45,12 @@ from renderers.configs import (
     Nemotron35RendererConfig,
 )
 from renderers.parsing import parse_qwen35
-from renderers.qwen3_vl import _image_hash, _is_image_part, _load_pil_image
+from renderers.qwen3_vl import (
+    _image_hash,
+    _image_source,
+    _is_image_part,
+    _load_pil_image,
+)
 from renderers.stream import TokenRenderer, TokenStream
 
 # ---------------------------------------------------------------------------
@@ -822,18 +827,6 @@ class Nemotron35Renderer(Nemotron3Renderer):
         )
         return self._processor
 
-    @staticmethod
-    def _is_image_part(item: Any) -> bool:
-        return _is_image_part(item) or (
-            isinstance(item, dict) and item.get("type") == "input_image"
-        )
-
-    @staticmethod
-    def _image_source(part: dict[str, Any]) -> dict[str, Any]:
-        if "input_image" not in part:
-            return part
-        return {**part, "image": part["input_image"]}
-
     @classmethod
     def _logical_multimodal_content(
         cls, content: list[Any]
@@ -845,9 +838,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
             or (isinstance(item, dict) and item.get("type") in ("text", "input_text"))
         )
         image_parts = [
-            item
-            for item in content
-            if isinstance(item, dict) and cls._is_image_part(item)
+            item for item in content if isinstance(item, dict) and _is_image_part(item)
         ]
         emit_structured_images = "<image>" not in text
         rendered: list[str] = []
@@ -857,7 +848,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
                 rendered.append(item)
             elif not isinstance(item, dict):
                 raise ValueError(f"Unexpected content item: {item}")
-            elif cls._is_image_part(item):
+            elif _is_image_part(item):
                 image_index += 1
                 if emit_structured_images:
                     if len(image_parts) > 1:
@@ -874,20 +865,13 @@ class Nemotron35Renderer(Nemotron3Renderer):
 
     @staticmethod
     def _load_image(part: dict[str, Any]):
-        source = Nemotron35Renderer._image_source(part)
-        if "image" in source:
-            raw = source["image"]
-        elif "image_url" in source:
-            image_url = source.get("image_url")
-            raw = image_url.get("url") if isinstance(image_url, dict) else image_url
-        else:
-            raw = source.get("url") or source.get("path")
+        raw = _image_source(part)
         if isinstance(raw, str) and not raw.startswith("data:image/"):
             raise ValueError(
                 "Nemotron 3.5 accepts in-memory images or data:image URIs; "
                 "network and filesystem image sources are disabled."
             )
-        return _load_pil_image(source)
+        return _load_pil_image(part)
 
     def _process_image(self, part: dict[str, Any]) -> tuple[dict[str, Any], int, str]:
         self._image_token_id()
@@ -924,7 +908,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
             copied = dict(message)
             content = message.get("content")
             if isinstance(content, list) and any(
-                self._is_image_part(item) for item in content
+                _is_image_part(item) for item in content
             ):
                 logical_content, image_parts = self._logical_multimodal_content(content)
                 if process_multimodal:
@@ -1021,7 +1005,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
     ) -> RenderedTokens | None:
         has_new_images = any(
             isinstance(message.get("content"), list)
-            and any(self._is_image_part(item) for item in message["content"])
+            and any(_is_image_part(item) for item in message["content"])
             for message in new_messages
         )
         if has_new_images or (

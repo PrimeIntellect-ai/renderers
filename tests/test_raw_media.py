@@ -237,6 +237,40 @@ def test_training_sample_lists_unprocessed_images():
     assert sample.multi_modal_data is None and sample.mm_token_type_ids is None
 
 
+@pytest.mark.parametrize("model", PROCESSED + RAW_ONLY)
+@pytest.mark.parametrize("key", ["image_url", "input_image"])
+def test_input_image_is_an_image(model, key):
+    """The name in OpenAI's Responses API, which the client sends to vLLM too."""
+    renderer = _renderer(model)
+    url = "data:image/png;base64,AAAA"
+    chats = [
+        [{"role": "user", "content": [{"type": "text", "text": "a"}, part]}]
+        for part in (
+            {"type": "image_url", "image_url": url},
+            {"type": "input_image", key: url},
+        )
+    ]
+    expected, actual = (renderer.render(c, process_multimodal=False) for c in chats)
+    assert actual.token_ids == expected.token_ids
+    assert [m.part for m in actual.media] == [chats[1][0]["content"][1]]
+
+
+def test_qwen4_lists_audio_and_video():
+    renderer = _renderer("Qwen/Qwen4-35B-A3B")
+    parts = [{"type": k, k: "x"} for k in ("audio_url", "image_url", "video_url")]
+    rendered = renderer.render(
+        [{"role": "user", "content": parts}], process_multimodal=False
+    )
+    assert [(m.kind, m.part) for m in rendered.media] == [
+        ("audio", parts[0]),
+        ("image", parts[1]),
+        ("video", parts[2]),
+    ]
+    pads = [f"<|{k}_pad|>" for k in ("audio", "image", "video")]
+    ids = [rendered.token_ids[m.offset] for m in rendered.media]
+    assert renderer._tokenizer.convert_ids_to_tokens(ids) == pads
+
+
 def test_training_sample_needs_a_renderer_with_raw_media(monkeypatch):
     renderer = _renderer("Qwen/Qwen3.5-0.8B")
     monkeypatch.setattr(type(renderer), "supports_process_multimodal", False)

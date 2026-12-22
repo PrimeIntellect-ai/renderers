@@ -46,7 +46,12 @@ from renderers.base import (
 )
 from renderers.configs import Qwen4RendererConfig
 from renderers.parsing import parse_qwen4
-from renderers.qwen3_vl import _image_hash, _load_pil_image, _store_image
+from renderers.qwen3_vl import (
+    IMAGE_TYPES,
+    _image_hash,
+    _load_pil_image,
+    _store_image,
+)
 from renderers.reasoning import prompt_ends_in_reasoning, scan_reasoning
 from renderers.stream import TokenRenderer, TokenStream
 
@@ -260,7 +265,7 @@ def _extract_content_items(content: Any) -> list[_ContentItem]:
                 text = part.get("text", "")
                 if text:
                     items.append(_ContentItem("text", text=text))
-            elif ptype in ("image", "image_url"):
+            elif ptype in IMAGE_TYPES:
                 items.append(_ContentItem("image", part=dict(part), allow_special=True))
             elif ptype in ("video", "video_url"):
                 items.append(_ContentItem("video", part=dict(part), allow_special=True))
@@ -484,8 +489,9 @@ class Qwen4Renderer(TokenRenderer):
         for item in items:
             if item.kind == "text":
                 out.text(item.text, msg_idx, is_sampled=is_sampled, is_content=True)
-            elif item.kind == "image":
-                assert item.part is not None
+                continue
+            assert item.part is not None
+            if item.kind == "image":
                 # The model never samples media, in any role.
                 self._emit_image(
                     out,
@@ -499,9 +505,16 @@ class Qwen4Renderer(TokenRenderer):
                     raise NotImplementedError(
                         "Video parts are not yet supported by Qwen4Renderer."
                     )
-                out.control(f"{_VISION_START}{_VIDEO_PAD}{_VISION_END}", msg_idx)
+                out.special(self._vision_start, msg_idx)
+                out.special(self._video_pad, msg_idx)
+                out.add_placeholder("video", item.part)
+                out.special(self._vision_end, msg_idx)
             elif item.kind == "audio":
-                out.control(f"{_AUDIO_START}{_AUDIO_PAD}{_AUDIO_END}", msg_idx)
+                out.special(self._audio_start, msg_idx)
+                out.special(self._audio_pad, msg_idx)
+                if not process_multimodal:
+                    out.add_placeholder("audio", item.part)
+                out.special(self._audio_end, msg_idx)
 
     def _emit_generation_prompt(self, out: _Qwen4Stream) -> None:
         out.control(f"{_IM_START}assistant\n")

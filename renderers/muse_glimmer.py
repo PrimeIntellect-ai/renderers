@@ -54,9 +54,9 @@ from renderers.base import (
     should_rerender_for_thinking_retention,
 )
 from renderers.configs import MuseGlimmerRendererConfig
+from renderers.qwen3_vl import IMAGE_TYPES
 from renderers.stream import TokenRenderer
 
-_IMAGE_TYPES = ("image", "image_url")
 _UNSUPPORTED_MEDIA_TYPES = ("video", "video_url", "audio", "audio_url", "input_audio")
 
 _DEFAULT_SYSTEM = "You are a helpful AI assistant."
@@ -304,7 +304,7 @@ class MuseGlimmerRenderer(TokenRenderer):
                     raise NotImplementedError(
                         f"MuseGlimmerRenderer does not support {kind!r} content"
                     )
-                if kind in _IMAGE_TYPES:
+                if kind in IMAGE_TYPES:
                     if role not in ("system", "user", "tool"):
                         raise NotImplementedError(
                             f"MuseGlimmerRenderer does not support images in {role!r} messages"
@@ -331,7 +331,7 @@ class MuseGlimmerRenderer(TokenRenderer):
                 stream.text(
                     item.get("text", ""), msg_idx, sampled=sampled, content=True
                 )
-            elif isinstance(item, dict) and item.get("type") in _IMAGE_TYPES:
+            elif isinstance(item, dict) and item.get("type") in IMAGE_TYPES:
                 # The placeholder stands for caller-provided image data.
                 stream.special(self._patch, msg_idx, sampled=False, content=True)
                 stream.media.append(
@@ -421,7 +421,7 @@ class MuseGlimmerRenderer(TokenRenderer):
         parts: list[str | None] = [""]
         if isinstance(content, list):
             for item in content:
-                if isinstance(item, dict) and item.get("type") in _IMAGE_TYPES:
+                if isinstance(item, dict) and item.get("type") in IMAGE_TYPES:
                     parts.extend([None, ""])
                 else:
                     parts[-1] = (parts[-1] or "") + self._text_of([item])

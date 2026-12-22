@@ -31,7 +31,7 @@ import contextlib
 import hashlib
 import io
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from functools import partial
 from itertools import count
 from typing import Any
@@ -73,11 +73,15 @@ _TOOLS_FOOTER = (
 )
 
 
+# ``input_image`` is the name in OpenAI's Responses API.
+IMAGE_TYPES = ("image", "image_url", "input_image")
+
+
 def _is_image_part(item: Any) -> bool:
     if not isinstance(item, dict):
         return False
     t = item.get("type")
-    if t in ("image", "image_url"):
+    if t in IMAGE_TYPES:
         return True
     if t is not None:
         return False
@@ -130,7 +134,16 @@ def _store_image(cache: dict, key: str, value: Any, limit: int) -> None:
     cache[key] = value
 
 
-def _load_pil_image(item: dict[str, Any]):
+def _image_source(part: Mapping[str, Any]) -> Any:
+    """What an image part points to, such as a URL or a PIL image."""
+    for key in (*IMAGE_TYPES, "url", "path"):
+        source = part.get(key)
+        if source is not None:
+            return _image_source(source) if isinstance(source, Mapping) else source
+    return None
+
+
+def _load_pil_image(item: Mapping[str, Any]):
     """Resolve an ImagePart to an RGB PIL Image.
 
     Accepts pre-loaded PIL Images, raw bytes, filesystem paths,
@@ -144,17 +157,7 @@ def _load_pil_image(item: dict[str, Any]):
             "`pip install Pillow` (or `pip install renderers[multimodal]`)."
         ) from exc
 
-    raw: Any
-    if "image" in item:
-        raw = item["image"]
-    elif "image_url" in item:
-        # OpenAI canonical shape is ``image_url: {"url": "..."}`` — but
-        # some VLM processors (Kimi K2.5 / K2.6) hand a raw PIL / str
-        # directly under ``image_url``. Accept both.
-        iu = item.get("image_url")
-        raw = iu.get("url") if isinstance(iu, dict) else iu
-    else:
-        raw = item.get("url") or item.get("path")
+    raw = _image_source(item)
 
     if isinstance(raw, Image.Image):
         return _to_rgb(raw)

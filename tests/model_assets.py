@@ -8,6 +8,8 @@ MODEL_REVISIONS = {
     "MiniMaxAI/MiniMax-M2": "2a6104622dd83ee7e424e7d218736021a56745bd",
     "MiniMaxAI/MiniMax-M2.1": "369ab97103ad5fa93f79081d1733529520d408fa",
     "MiniMaxAI/MiniMax-M2.5": "2515a3ea0afec1dd22d0c7794b3a91557804d195",
+    "PrimeIntellect/INTELLECT-3": "ff39d4a4688989f3f28868923d030c28e1b7d81c",
+    "PrimeIntellect/INTELLECT-3.1": "d93a0ca9a884e45a4a442c920723f17bd4334cb5",
     "PrimeIntellect/Qwen3-0.6B": "15aba67c8ec68aeac96f57ba7e31d373564ee03c",
     "PrimeIntellect/Qwen3-1.7B": "61a79cd101170642a653d1d44d18f69f88f54e08",
     "Qwen/Qwen3-0.6B": "c1899de289a04d12100db370d81485cdf75e47ca",

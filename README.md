@@ -155,6 +155,7 @@ renderer = create_renderer(tokenizer, chat_template_kwargs={"clear_thinking": Fa
 | <img src="docs/images/logos/tml.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;TML | Inkling, Inkling Small | `inkling` | images, audio |
 | | Inkling 2 Small, Mini | `inkling-2` | |
 | <img src="docs/images/logos/prime-intellect.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Prime&nbsp;Intellect | INTELLECT-4 | `intellect-4` | |
+| | INTELLECT-3, 3.1 | `intellect-3` | |
 | | Qwen3 0.6B, 1.7B\*\*\* | `prime-qwen3` | |
 
 \* One placeholder per image. The inference engine has to process the images itself.

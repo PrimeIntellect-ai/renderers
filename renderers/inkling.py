@@ -81,7 +81,7 @@ class InklingRenderer(InklingMessageRenderer):
     # Render
     # ------------------------------------------------------------------
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
@@ -143,7 +143,7 @@ class InklingRenderer(InklingMessageRenderer):
         if not image:
             out.special(self._audio_end, index, is_sampled=sampled, is_content=sampled)
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -151,13 +151,7 @@ class InklingRenderer(InklingMessageRenderer):
         *,
         tools: list[ToolSpec] | None = None,
     ) -> "RenderedTokens | None":
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or any(
-                m.get("role") not in ("user", "system", "tool") for m in new_messages
-            )
-        ):
+        if any(m.get("role") not in ("user", "system", "tool") for m in new_messages):
             return None
 
         completion_end = next(

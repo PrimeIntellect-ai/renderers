@@ -36,7 +36,6 @@ from renderers.base import (
     ToolSpec,
     load_json,
     message_reasoning,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
@@ -438,7 +437,7 @@ class Qwen4Renderer(TokenRenderer):
         if self._reasoning_effort == "off":
             out.control(_THINK_C)
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
@@ -606,7 +605,7 @@ class Qwen4Renderer(TokenRenderer):
     def get_stop_token_ids(self) -> list[int]:
         return [self._im_end, self._endoftext]
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -622,13 +621,6 @@ class Qwen4Renderer(TokenRenderer):
         match those IDs (and they cannot be recovered from sampled tokens alone),
         a multi-tool extension without ``previous_tool_call_ids`` returns ``None``.
         """
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or reject_assistant_in_extension(new_messages)
-        ):
-            return None
-
         boundary = scan_reasoning(
             self._tokenizer,
             previous_completion_ids,

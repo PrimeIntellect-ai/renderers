@@ -171,16 +171,13 @@ class GptOssRenderer(TokenRenderer):
 
     # ── render ───────────────────────────────────────────────────────────────
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
-        if not messages:
-            raise ValueError("No messages provided.")
-
         out = self._stream()
         first = 1 if messages[0].get("role") in ("system", "developer") else 0
         instructions = _content_text(messages[0].get("content")) if first else ""
@@ -405,7 +402,7 @@ class GptOssRenderer(TokenRenderer):
     def get_stop_token_ids(self) -> list[int]:
         return [self._return, self._call]
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -414,13 +411,9 @@ class GptOssRenderer(TokenRenderer):
         tools: list[ToolSpec] | None = None,
     ) -> RenderedTokens | None:
         """Append the new messages as :meth:`render` writes them."""
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or any(
-                m.get("role") not in ("tool", "user", "system", "developer")
-                for m in new_messages
-            )
+        if any(
+            m.get("role") not in ("tool", "user", "system", "developer")
+            for m in new_messages
         ):
             return None
 

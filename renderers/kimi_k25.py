@@ -39,7 +39,6 @@ from renderers.base import (
     ToolSpec,
     load_json,
     message_reasoning,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
@@ -681,7 +680,7 @@ class KimiK25Renderer(TokenRenderer):
     # Token helpers
     # ------------------------------------------------------------------
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
@@ -701,9 +700,6 @@ class KimiK25Renderer(TokenRenderer):
           - Generation prompt: ``<|im_assistant|>assistant<|im_middle|>``
             + ``<think>`` (or ``<think></think>`` when thinking off)
         """
-        if not messages:
-            raise ValueError("No messages provided.")
-
         # Hist/suffix split — assistants up to and including the last
         # non-tool-call assistant strip reasoning_content, those after
         # preserve it (matches the template's hist_msgs vs suffix_msgs).
@@ -836,7 +832,7 @@ class KimiK25Renderer(TokenRenderer):
             stop.append(self._endoftext)
         return stop
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -844,13 +840,6 @@ class KimiK25Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
     ) -> "RenderedTokens | None":
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or reject_assistant_in_extension(new_messages)
-        ):
-            return None
-
         boundary = scan_reasoning(
             self._tokenizer,
             previous_completion_ids,

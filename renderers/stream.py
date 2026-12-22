@@ -15,6 +15,7 @@ from renderers.base import (
     attribute_message_segments,
     attribute_text_segments,
     extract_message_tool_names,
+    reject_assistant_in_extension,
 )
 
 
@@ -212,9 +213,18 @@ class BufferedTokenStream(_Tokens):
 
 
 class TokenRenderer:
-    """Base class of the hand-written renderers."""
+    """Base class of the hand-written renderers.
+
+    A renderer implements ``_render_messages`` and ``_bridge``. Both get at least
+    one message, and ``_bridge`` gets none of the assistant's.
+    """
+
+    # Whether the order of tool results depends on the order of the calls.
+    supports_previous_tool_call_ids = False
 
     _tokenizer: Tokenizer
+    # ``bridge_to_next_turn`` without ``previous_tool_call_ids`` if unsupported.
+    _bridge: Callable[..., RenderedTokens | None]
 
     def render(
         self,
@@ -223,7 +233,43 @@ class TokenRenderer:
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
+        if not messages:
+            raise ValueError("No messages provided.")
+        return self._render_messages(
+            messages, tools=tools, add_generation_prompt=add_generation_prompt
+        )
+
+    def _render_messages(
+        self,
+        messages: list[Message],
+        *,
+        tools: list[ToolSpec] | None = None,
+        add_generation_prompt: bool = False,
+    ) -> RenderedTokens:
         raise NotImplementedError
+
+    def bridge_to_next_turn(
+        self,
+        previous_prompt_ids: list[int],
+        previous_completion_ids: list[int],
+        new_messages: list[Message],
+        *,
+        tools: list[ToolSpec] | None = None,
+        previous_tool_call_ids: Sequence[str] | None = None,
+    ) -> RenderedTokens | None:
+        """Add messages to the tokens of the previous turn, or decline with ``None``."""
+        if (
+            not previous_prompt_ids
+            or not new_messages
+            or reject_assistant_in_extension(new_messages)
+        ):
+            return None
+        kwargs: dict[str, Any] = {"tools": tools}
+        if self.supports_previous_tool_call_ids:
+            kwargs["previous_tool_call_ids"] = previous_tool_call_ids
+        return self._bridge(
+            previous_prompt_ids, previous_completion_ids, new_messages, **kwargs
+        )
 
     def render_ids(
         self,

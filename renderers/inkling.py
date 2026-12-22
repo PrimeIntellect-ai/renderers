@@ -61,7 +61,7 @@ from renderers.base import (
 )
 from renderers.configs import INKLING_EFFORT_MAP, InklingRendererConfig
 from renderers.parsing import parse_inkling
-from renderers.qwen3_vl import _image_hash, _load_pil_image
+from renderers.qwen3_vl import _image_hash, _load_pil_image, _store_image
 
 # Content-part ``type`` values the template maps to each modality. Untyped
 # parts (``type`` absent) are treated as text — matching the Jinja template's
@@ -300,9 +300,12 @@ class InklingRenderer:
             [pil], return_tensors="pt"
         )
         num_patches = int(out["num_patches"][0])
-        if len(self._image_cache) >= self.config.image_cache_max:
-            self._image_cache.pop(next(iter(self._image_cache)))
-        self._image_cache[image_hash] = (out, num_patches)
+        _store_image(
+            self._image_cache,
+            image_hash,
+            (out, num_patches),
+            self.config.image_cache_max,
+        )
         return out, num_patches
 
     def _process_audio(self, wav: np.ndarray, sampling_rate: int) -> dict[str, Any]:

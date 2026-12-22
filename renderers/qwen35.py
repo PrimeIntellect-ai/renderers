@@ -53,6 +53,7 @@ from renderers.qwen3_vl import (
     _is_image_part,
     _is_video_part,
     _load_pil_image,
+    _store_image,
 )
 
 # ---------------------------------------------------------------------------
@@ -113,15 +114,22 @@ _ENABLE_THINKING_DEFAULTS: dict[str, bool] = {
 }
 
 
-def _default_enable_thinking(tokenizer) -> bool:
-    """Hard-coded ``enable_thinking`` default for ``tokenizer``'s model.
+# Only the small sizes gate their open ``<think>`` with this.
+_SMALL_SIZE_GATE = "enable_thinking is defined and enable_thinking is true"
 
-    Falls back to ``True`` (the big-model default, and the majority of the
-    family) for unknown / fine-tuned checkpoints whose ``name_or_path`` isn't
-    in ``_ENABLE_THINKING_DEFAULTS``; pass an explicit ``enable_thinking=`` to
-    a small-size fine-tune that needs ``False``.
+
+def _default_enable_thinking(tokenizer) -> bool:
+    """Whether ``tokenizer``'s own chat template thinks by default.
+
+    A checkpoint under any other name, such as a fine-tune in a local folder, is
+    recognized by the generation prompt of the template it carries. Without a
+    template the default is ``True``, as in most of the family.
     """
-    return _ENABLE_THINKING_DEFAULTS.get(getattr(tokenizer, "name_or_path", ""), True)
+    default = _ENABLE_THINKING_DEFAULTS.get(getattr(tokenizer, "name_or_path", ""))
+    if default is not None:
+        return default
+    template = getattr(tokenizer, "chat_template", None)
+    return not (isinstance(template, str) and _SMALL_SIZE_GATE in template)
 
 
 class Qwen35Renderer:
@@ -228,9 +236,9 @@ class Qwen35Renderer:
         grid_thw = out["image_grid_thw"][0]
         merge_size = proc.image_processor.merge_size
         num_image_tokens = int(grid_thw.prod()) // (merge_size * merge_size)
-        if len(self._image_cache) >= self.config.image_cache_max:
-            self._image_cache.pop(next(iter(self._image_cache)))
-        self._image_cache[h] = (out, num_image_tokens)
+        _store_image(
+            self._image_cache, h, (out, num_image_tokens), self.config.image_cache_max
+        )
         return pil, out, num_image_tokens, h
 
     @staticmethod
@@ -242,6 +250,46 @@ class Qwen35Renderer:
             isinstance(item, dict) and (_is_image_part(item) or _is_video_part(item))
             for item in content
         )
+
+    def _emit_media_content(
+        self,
+        prefix: str,
+        content: list[Any],
+        suffix: str,
+        msg_idx: int,
+        *,
+        emit_text_segments,
+        emit_image,
+    ) -> None:
+        """Emit list content with images, between two pieces of scaffold.
+
+        Like the template, trims the content as a whole and tokenizes all text
+        between two media blocks in one pass.
+        """
+        parts: list[Any] = [""]  # text and media, starting and ending with text
+        for item in self._iter_content_parts(content):
+            if isinstance(item, dict) and _is_image_part(item):
+                parts += [item, ""]
+            elif isinstance(item, dict) and _is_video_part(item):
+                raise NotImplementedError(
+                    f"Video parts are not yet supported by {type(self).__name__}."
+                )
+            elif isinstance(item, str):
+                parts[-1] += item
+            elif isinstance(item, dict) and "text" in item:
+                parts[-1] += item["text"]
+            else:
+                raise ValueError(f"Unexpected content item: {item}")
+        parts[0] = parts[0].lstrip()
+        parts[-1] = parts[-1].rstrip()
+
+        pending = [(prefix, False)]
+        for part in parts:
+            if isinstance(part, str):
+                pending.append((part, True))
+            else:
+                emit_image(part, msg_idx, pending)
+        emit_text_segments([*pending, (suffix, False)], msg_idx, is_sampled=False)
 
     def _token_id(self, token: str) -> int:
         tid = self._tokenizer.convert_tokens_to_ids(token)
@@ -348,7 +396,7 @@ class Qwen35Renderer:
         if isinstance(given := message_reasoning(msg), str):
             reasoning_content = given
         elif "</think>" in content:
-            before_think_end, after_think_end = content.split("</think>", 1)
+            before_think_end, *_, after_think_end = content.split("</think>")
             if "<think>" in before_think_end:
                 reasoning_content = before_think_end.split("<think>")[-1].lstrip("\n")
             else:
@@ -432,7 +480,9 @@ class Qwen35Renderer:
                 sampled.append(is_sampled)
                 content_mask.append(is_content)
 
-        def emit_image(part: dict[str, Any], msg_idx: int) -> None:
+        def emit_image(
+            part: dict[str, Any], msg_idx: int, before: list[tuple[str, bool]]
+        ) -> None:
             # Image placeholders only appear in user / tool messages; the
             # model never samples them. Pin is_sampled=False here so
             # callers don't need to thread the flag through. The
@@ -447,12 +497,9 @@ class Qwen35Renderer:
                 n = 1
             vision_counts["image"] += 1
             if self.config.add_vision_id:
-                emit_text(
-                    f"Picture {vision_counts['image']}: ",
-                    msg_idx,
-                    is_sampled=False,
-                    is_content=False,
-                )
+                before.append((f"Picture {vision_counts['image']}: ", False))
+            emit_text_segments(before, msg_idx, is_sampled=False)
+            before.clear()
             emit_special(
                 self._vision_start, msg_idx, is_sampled=False, is_content=False
             )
@@ -475,52 +522,18 @@ class Qwen35Renderer:
                     }
                 )
 
-        def emit_user_with_media(content_list: list[Any], msg_idx: int) -> None:
-            """Emit a user message whose content list contains image parts.
-
-            Buffers text segments and flushes them as single ``encode()``
-            calls on special-token boundaries (``<|vision_start|>``,
-            ``<|im_end|>``), matching how Jinja's ``render_content`` macro
-            concatenates strings before tokenization. This preserves BPE
-            byte-parity against ``apply_chat_template``.
-
-            Within each flush the ``"user\\n"`` wrap is scaffold and the
-            text parts are body. ``emit_text_segments`` carries that
-            attribution through the BPE pass.
-            """
+        def emit_user_with_media(content: list[Any], msg_idx: int) -> None:
             # Every token in a user message is conversation history that
             # the model never samples at inference.
             emit_special(self._im_start, msg_idx, is_sampled=False, is_content=False)
-            # First flush includes the ``"user\n"`` wrap as a scaffold
-            # segment; subsequent flushes are pure body (after a media
-            # break).
-            buf_segments: list[tuple[str, bool]] = [("user\n", False)]
-
-            def flush_buf() -> None:
-                if buf_segments:
-                    emit_text_segments(buf_segments, msg_idx, is_sampled=False)
-                    buf_segments.clear()
-
-            for item in self._iter_content_parts(content_list):
-                if isinstance(item, str):
-                    if item:
-                        buf_segments.append((item, True))
-                elif isinstance(item, dict):
-                    if _is_image_part(item):
-                        flush_buf()
-                        emit_image(item, msg_idx)
-                    elif _is_video_part(item):
-                        raise NotImplementedError(
-                            "Video parts are not yet supported by Qwen35Renderer."
-                        )
-                    elif "text" in item:
-                        if item["text"]:
-                            buf_segments.append((item["text"], True))
-                    else:
-                        raise ValueError(f"Unexpected content item: {item}")
-                else:
-                    raise ValueError(f"Unexpected content item: {item}")
-            flush_buf()
+            self._emit_media_content(
+                "user\n",
+                content,
+                "",
+                msg_idx,
+                emit_text_segments=emit_text_segments,
+                emit_image=emit_image,
+            )
             emit_special(self._im_end, msg_idx, is_sampled=False, is_content=False)
             emit_text("\n", msg_idx, is_sampled=False, is_content=False)
 
@@ -590,6 +603,10 @@ class Qwen35Renderer:
         # ── 3. Iterate messages ─────────────────────────────────────
         for i, msg in enumerate(messages):
             role = msg["role"]
+            if role in ("system", "assistant") and self._content_has_media(
+                msg.get("content")
+            ):
+                raise ValueError(f"Images are not supported in {role} messages.")
             content = self._render_content(msg.get("content")).strip()
 
             if role == "system":
@@ -840,7 +857,9 @@ class Qwen35Renderer:
                 sampled.append(is_sampled)
                 content_mask.append(is_content)
 
-        def emit_image(part: dict[str, Any], msg_idx: int = -1) -> None:
+        def emit_image(
+            part: dict[str, Any], msg_idx: int, before: list[tuple[str, bool]]
+        ) -> None:
             if process_multimodal:
                 _, out, n, h = self._process_image(part)
             else:
@@ -848,7 +867,9 @@ class Qwen35Renderer:
                 n = 1
             vision_counts["image"] += 1
             if self.config.add_vision_id:
-                emit_text(f"Picture {vision_counts['image']}: ", msg_idx)
+                before.append((f"Picture {vision_counts['image']}: ", False))
+            emit_text_segments(before, msg_idx)
+            before.clear()
             emit_special(self._vision_start, msg_idx)
             offset = len(tokens)
             for _ in range(n):
@@ -867,35 +888,16 @@ class Qwen35Renderer:
                     }
                 )
 
-        def emit_user_with_media(content_list: list[Any], msg_idx: int) -> None:
+        def emit_user_with_media(content: list[Any], msg_idx: int) -> None:
             emit_special(self._im_start, msg_idx)
-            buf_segments: list[tuple[str, bool]] = [("user\n", False)]
-
-            def flush_buf() -> None:
-                if buf_segments:
-                    emit_text_segments(buf_segments, msg_idx)
-                    buf_segments.clear()
-
-            for item in self._iter_content_parts(content_list):
-                if isinstance(item, str):
-                    if item:
-                        buf_segments.append((item, True))
-                elif isinstance(item, dict):
-                    if _is_image_part(item):
-                        flush_buf()
-                        emit_image(item, msg_idx)
-                    elif _is_video_part(item):
-                        raise NotImplementedError(
-                            "Video parts are not yet supported by Qwen35Renderer."
-                        )
-                    elif "text" in item:
-                        if item["text"]:
-                            buf_segments.append((item["text"], True))
-                    else:
-                        raise ValueError(f"Unexpected content item: {item}")
-                else:
-                    raise ValueError(f"Unexpected content item: {item}")
-            flush_buf()
+            self._emit_media_content(
+                "user\n",
+                content,
+                "",
+                msg_idx,
+                emit_text_segments=emit_text_segments,
+                emit_image=emit_image,
+            )
             emit_special(self._im_end, msg_idx)
             emit_text("\n", msg_idx)
 
@@ -1185,46 +1187,17 @@ class Qwen35Renderer:
         emit_special(self._tool_response, msg_idx, is_sampled=False, is_content=False)
 
         if self._content_has_media(raw_content):
-            # Mirror the chat template's ``render_content`` macro for list
-            # content: text segments BPE-encode together up to a media
-            # boundary, then each image emits ``<|vision_start|>`` + N×
-            # ``<|image_pad|>`` + ``<|vision_end|>`` inline.
             # ``_content_has_media`` returns False unless content is a list,
             # but the type checker can't follow that through the call.
             assert isinstance(raw_content, list)
-            # First flush: leading ``"\n"`` is scaffold (separates the
-            # ``<|tool_response>`` special from the body); subsequent
-            # text items in this run are body. After a media break, the
-            # buffer resets to pure body until the next media break or
-            # end-of-content.
-            buf_segments: list[tuple[str, bool]] = [("\n", False)]
-
-            def flush_buf() -> None:
-                if buf_segments:
-                    emit_text_segments(buf_segments, msg_idx, is_sampled=False)
-                    buf_segments.clear()
-
-            for item in self._iter_content_parts(raw_content):
-                if isinstance(item, str):
-                    if item:
-                        buf_segments.append((item, True))
-                elif isinstance(item, dict):
-                    if _is_image_part(item):
-                        flush_buf()
-                        emit_image(item, msg_idx)
-                    elif _is_video_part(item):
-                        raise NotImplementedError(
-                            "Video parts are not yet supported by Qwen35Renderer."
-                        )
-                    elif "text" in item:
-                        if item["text"]:
-                            buf_segments.append((item["text"], True))
-                    else:
-                        raise ValueError(f"Unexpected content item: {item}")
-                else:
-                    raise ValueError(f"Unexpected content item: {item}")
-            flush_buf()
-            emit_text("\n", msg_idx, is_sampled=False, is_content=False)
+            self._emit_media_content(
+                "\n",
+                raw_content,
+                "\n",
+                msg_idx,
+                emit_text_segments=emit_text_segments,
+                emit_image=emit_image,
+            )
         else:
             content = self._render_content(raw_content).strip()
             # ``\n`` + content + ``\n`` — body is the middle segment only.

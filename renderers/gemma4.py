@@ -53,6 +53,7 @@ from renderers.qwen3_vl import (
     _is_image_part,
     _is_video_part,
     _load_pil_image,
+    _store_image,
 )
 
 _ESCAPE = '<|"|>'
@@ -543,9 +544,9 @@ class Gemma4Renderer:
                 "Gemma4ImageProcessor did not return num_soft_tokens_per_image."
             )
         count = int(counts[0])
-        if len(self._image_cache) >= self.config.image_cache_max:
-            self._image_cache.pop(next(iter(self._image_cache)))
-        self._image_cache[image_hash] = (output, count)
+        _store_image(
+            self._image_cache, image_hash, (output, count), self.config.image_cache_max
+        )
         return output, count, image_hash
 
     @classmethod

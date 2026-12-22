@@ -259,21 +259,12 @@ class GLM45Renderer(TokenRenderer):
         # Same next-turn-marker scheme as GLM-5, but role markers are
         # followed by a literal ``\n`` in the prompt text.
         previous_ids = list(previous_prompt_ids) + list(previous_completion_ids)
-        stop_ids = {self._endoftext, self._user, self._observation}
-        if (
-            not previous_ids[len(previous_prompt_ids) :]
-            or previous_ids[-1] not in stop_ids
-        ):
-            previous_ids.append(self._endoftext)
-
         last_prev = previous_ids[-1]
 
         out = TokenStream(self._tokenizer, previous_ids)
 
-        # The opener-token of the first new_message may also serve as
-        # the close of the previous assistant turn (when the model
-        # failed to sample the stop token itself and the bridge has to
-        # synthesize the boundary above). Unlike :meth:`render`, the
+        # The opener-token of the first new_message also ends the previous
+        # assistant turn if the model was cut off. Unlike :meth:`render`, the
         # bridge emits these with ``is_sampled=False, is_content=False``
         # — they are template scaffolding for the *next* step's prompt,
         # not tokens the model produced *in this* step. The RL loss

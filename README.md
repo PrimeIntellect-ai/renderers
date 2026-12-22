@@ -5,8 +5,13 @@
 It is made for training on what a model sampled. A chat template only turns messages into text. To continue a conversation with one, you have to parse the sampled turn into a message and render it again, and the result often isn't what the model sampled:
 
 - The model writes `false`, the parser returns Python's `False`, and the template prints `False`.
-- The same text becomes other tokens when its neighbors change, such as `json` + `p` + `enderer` and `jsonp` + `enderer`.
+- The model samples `json` and `p`, but the tokenizer turns the text `jsonp` into a single token.
 - The template leaves out an empty tag that the model wrote.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/rerender-dark.svg">
+  <img alt="The model samples false, and the chat template prints False. The sequence breaks at that token, and everything after it is computed again. With a renderer, all sampled tokens stay the same and the next turn is added." src="docs/images/rerender-light.svg">
+</picture>
 
 A renderer adds each new turn to the tokens so far, so sampled tokens never change. With Qwen3.5-35B-A3B on mini-swe-agent-plus, rendering everything again broke the sequence 32 times in 64 rollouts. With renderers it never broke.
 
@@ -21,6 +26,11 @@ uv add 'renderers[multimodal]'     # also processes images and audio
 Some image processors need `torchvision` as well.
 
 ## Usage
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/turn-dark.svg">
+  <img alt="The renderer turns messages into a prompt for the inference engine, parses its completion into tool calls for your loop, and adds the results to the same token ids for the next prompt." src="docs/images/turn-light.svg">
+</picture>
 
 ```python
 from renderers import create_renderer
@@ -72,6 +82,13 @@ sample.token_ids, sample.loss_mask
 | `message_indices` | The message a token belongs to, or `-1` |
 | `sampled_mask` | Whether the model samples this token, or the template adds it |
 | `is_content` | Whether the token comes from a message, or from the template around it |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tokens-dark.svg">
+  <img alt="A GLM-5 conversation as tokens: ten rendered tokens, nine sampled by the model and eight added by the bridge. Each one is marked as sampled, message content or template." src="docs/images/tokens-light.svg">
+</picture>
+
+A short conversation with GLM-5. `sampled_mask` is true for the blue tokens, `is_content` for the blue and white ones.
 
 `is_content` is empty for a custom tokenizer that reports no character offsets and changes the text it encodes.
 

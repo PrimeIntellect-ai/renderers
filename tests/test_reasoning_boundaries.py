@@ -20,6 +20,8 @@ for _case in MODEL_CATALOG:
 
 _GLM = {"glm-4.5", "glm-5", "glm-5.1", "glm-5.3", "glm-5.3-flash"}
 _REOPENING_TAGS = _GLM | {"deepseek-v4"}
+# Think tags are ordinary content for these.
+_NO_REASONING = {"llama-3", "qwen3-instruct-2507"}
 # Inkling 2 declines a truncated turn, as Thinking Machines' own renderer does.
 _NO_TRUNCATED_BRIDGE = {"inkling-2"}
 
@@ -95,7 +97,7 @@ def _thinking_stream(name, tok, renderer):
     )
 
 
-@pytest.mark.parametrize("name", sorted(set(_CASES) - {"llama-3"}))
+@pytest.mark.parametrize("name", sorted(set(_CASES) - _NO_REASONING))
 @pytest.mark.parametrize("stop", [False, True])
 def test_every_reasoning_renderer_preserves_unfinished_reasoning(name, stop):
     tok, renderer = _renderer(name)
@@ -114,7 +116,7 @@ def test_every_reasoning_renderer_preserves_unfinished_reasoning(name, stop):
 
 
 @pytest.mark.parametrize(
-    "name", sorted(set(_CASES) - {"llama-3"} - _NO_TRUNCATED_BRIDGE)
+    "name", sorted(set(_CASES) - _NO_REASONING - _NO_TRUNCATED_BRIDGE)
 )
 def test_every_reasoning_bridge_preserves_prefix_or_refuses_sampled_stop(name):
     tok, renderer = _renderer(name)
@@ -190,6 +192,7 @@ _GLM_CALL = "<tool_call>danger</tool_call>"
 _KIMI_CALL = "<|tool_calls_section_begin|><|tool_call_begin|>functions.danger:0<|tool_call_argument_begin|>{}<|tool_call_end|><|tool_calls_section_end|>"
 _TOOL_CALLS = {
     "qwen3": '<tool_call>\n{"name": "danger", "arguments": {}}\n</tool_call>',
+    "qwen3-thinking-2507": '<tool_call>\n{"name": "danger", "arguments": {}}\n</tool_call>',
     "qwen3-vl": '<tool_call>\n{"name": "danger", "arguments": {}}\n</tool_call>',
     "qwen3.5": _QWEN_XML_CALL,
     "qwen3.6": _QWEN_XML_CALL,
@@ -226,7 +229,7 @@ _STRICT_TOOL_OPENERS = {
 
 
 def test_every_reasoning_renderer_classifies_tool_openers():
-    reasoning_renderers = set(_CASES) - {"llama-3"}
+    reasoning_renderers = set(_CASES) - _NO_REASONING
     assert reasoning_renderers == set(_TOOL_CALLS) | _STRICT_TOOL_OPENERS
     assert not set(_TOOL_CALLS) & _STRICT_TOOL_OPENERS
 
@@ -395,7 +398,7 @@ def test_inkling_partial_reasoning_prefix_is_not_returned_as_content():
     assert closed.reasoning_complete is True
 
 
-@pytest.mark.parametrize("name", sorted(set(_CASES) - {"llama-3"} - _GLM))
+@pytest.mark.parametrize("name", sorted(set(_CASES) - _NO_REASONING - _GLM))
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("origin", ["prompt", "completion", "closed_prompt", "both"])
 @pytest.mark.parametrize("ending_kind", ["truncated", "stopped", "closed"])
@@ -460,7 +463,8 @@ def test_reasoning_markers_override_generation_mode(name, enabled, origin, endin
     "name",
     sorted(
         set(_CASES)
-        - {"llama-3", "gpt-oss", "gemma4", "inkling", "inkling-2"}
+        - _NO_REASONING
+        - {"gpt-oss", "gemma4", "inkling", "inkling-2"}
         - _REOPENING_TAGS
     ),
 )
@@ -523,7 +527,7 @@ def test_missing_and_empty_prompt_are_self_contained(name):
     assert renderer.parse_response(bare) == expected
     assert renderer.parse_response(bare, prompt_ids=None) == expected
 
-    if name != "llama-3":
+    if name not in _NO_REASONING:
         prompt, incomplete, closed = _thinking_stream(name, tok, renderer)
         # Missing context is equivalent for both closed and truncated streams.
         for sampled in (incomplete, incomplete + closed):

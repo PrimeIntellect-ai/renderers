@@ -975,19 +975,24 @@ RENDERER_REGISTRY: dict[str, type] = {}
 # template-parity output. Fine-tunes and renamed checkpoints MUST pass a
 # renderer config explicitly; the auto path raises for them.
 MODEL_RENDERER_MAP: dict[str, str] = {
-    # Qwen3 — base and Instruct variants share the same chat template.
+    # Qwen3, the original hybrid-thinking release.
     "Qwen/Qwen3-0.6B": "qwen3",
     "Qwen/Qwen3-1.7B": "qwen3",
     "Qwen/Qwen3-4B": "qwen3",
-    "Qwen/Qwen3-4B-Instruct-2507": "qwen3",
-    "Qwen/Qwen3-4B-Thinking-2507": "qwen3",
     "Qwen/Qwen3-8B": "qwen3",
     "Qwen/Qwen3-14B": "qwen3",
     "Qwen/Qwen3-32B": "qwen3",
     "Qwen/Qwen3-30B-A3B": "qwen3",
-    "Qwen/Qwen3-30B-A3B-Instruct-2507": "qwen3",
-    "Qwen/Qwen3-30B-A3B-Thinking-2507": "qwen3",
     "Qwen/Qwen3-235B-A22B": "qwen3",
+    # The 2507 releases split it in two, each with its own template.
+    "Qwen/Qwen3-4B-Instruct-2507": "qwen3-instruct-2507",
+    "Qwen/Qwen3-30B-A3B-Instruct-2507": "qwen3-instruct-2507",
+    "Qwen/Qwen3-235B-A22B-Instruct-2507": "qwen3-instruct-2507",
+    "Qwen/Qwen3-Next-80B-A3B-Instruct": "qwen3-instruct-2507",
+    "Qwen/Qwen3-4B-Thinking-2507": "qwen3-thinking-2507",
+    "Qwen/Qwen3-30B-A3B-Thinking-2507": "qwen3-thinking-2507",
+    "Qwen/Qwen3-235B-A22B-Thinking-2507": "qwen3-thinking-2507",
+    "Qwen/Qwen3-Next-80B-A3B-Thinking": "qwen3-thinking-2507",
     # PrimeIntellect Qwen3 — both sizes share the same Qwen3-Coder-style
     # template with XML tool definitions and calls.
     "PrimeIntellect/Qwen3-0.6B": "prime-qwen3",
@@ -1441,7 +1446,11 @@ def _populate_registry():
         Nemotron35Renderer,
     )
     from renderers.prime_qwen3 import PrimeQwen3Renderer
-    from renderers.qwen3 import Qwen3Renderer
+    from renderers.qwen3 import (
+        Qwen3Instruct2507Renderer,
+        Qwen3Renderer,
+        Qwen3Thinking2507Renderer,
+    )
     from renderers.qwen3_vl import Qwen3VLRenderer
     from renderers.qwen35 import Qwen35Renderer
     from renderers.qwen36 import Qwen36Renderer
@@ -1451,6 +1460,8 @@ def _populate_registry():
     RENDERER_REGISTRY.update(
         {
             "qwen3": Qwen3Renderer,
+            "qwen3-instruct-2507": Qwen3Instruct2507Renderer,
+            "qwen3-thinking-2507": Qwen3Thinking2507Renderer,
             "prime-qwen3": PrimeQwen3Renderer,
             "qwen3-vl": Qwen3VLRenderer,
             "gemma4": Gemma4Renderer,
@@ -2022,6 +2033,23 @@ def _content_mask_or_empty(
     if _get_offset_tokenizer(tokenizer) is None:
         return []
     return content_mask
+
+
+def _prefilled_len(
+    tokenizer: Tokenizer, turn_ids: list[int], prompt_ids: list[int]
+) -> int:
+    """How many tokens of a turn the generation prompt has already written.
+
+    A token that merges the end of the prompt with what follows counts too, such
+    as ``\\n\\n`` after a prompt that ends in ``\\n``: the model can't sample it.
+    """
+    n = 0
+    while n < min(len(turn_ids), len(prompt_ids)) and turn_ids[n] == prompt_ids[n]:
+        n += 1
+    if n < min(len(turn_ids), len(prompt_ids)):
+        token, written = (tokenizer.decode([ids[n]]) for ids in (turn_ids, prompt_ids))
+        n += token.startswith(written)
+    return n
 
 
 def attribute_text_segments(

@@ -144,6 +144,20 @@ class Qwen3RendererConfig(BaseRendererConfig):
     the sampled stream (see ``renderers/qwen3.py`` module docstring)."""
 
 
+class Qwen3Instruct2507RendererConfig(BaseRendererConfig):
+    """Qwen3 Instruct-2507 and Qwen3-Next Instruct. The template has no kwargs
+    and no reasoning."""
+
+    name: Literal["qwen3-instruct-2507"] = "qwen3-instruct-2507"
+
+
+class Qwen3Thinking2507RendererConfig(BaseRendererConfig):
+    """Qwen3 Thinking-2507 and Qwen3-Next Thinking. The template has no kwargs;
+    the model always thinks."""
+
+    name: Literal["qwen3-thinking-2507"] = "qwen3-thinking-2507"
+
+
 class PrimeQwen3RendererConfig(BaseRendererConfig):
     """PrimeIntellect Qwen3 renderer config."""
 
@@ -1162,6 +1176,8 @@ RendererConfig = Annotated[
     Union[
         AutoRendererConfig,
         Qwen3RendererConfig,
+        Qwen3Instruct2507RendererConfig,
+        Qwen3Thinking2507RendererConfig,
         PrimeQwen3RendererConfig,
         Qwen35RendererConfig,
         Qwen36RendererConfig,
@@ -1216,6 +1232,8 @@ that renderer supports. Bogus combinations (e.g. ``add_vision_id`` under
 _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
     "auto": AutoRendererConfig,
     "qwen3": Qwen3RendererConfig,
+    "qwen3-instruct-2507": Qwen3Instruct2507RendererConfig,
+    "qwen3-thinking-2507": Qwen3Thinking2507RendererConfig,
     "prime-qwen3": PrimeQwen3RendererConfig,
     "qwen3.5": Qwen35RendererConfig,
     "qwen3.6": Qwen36RendererConfig,
@@ -1311,7 +1329,9 @@ __all__ = [
     "Qwen35RendererConfig",
     "Qwen36RendererConfig",
     "Qwen38RendererConfig",
+    "Qwen3Instruct2507RendererConfig",
     "Qwen3RendererConfig",
+    "Qwen3Thinking2507RendererConfig",
     "Qwen3VLRendererConfig",
     "Qwen4RendererConfig",
     "RendererConfig",

@@ -1,4 +1,26 @@
-# renderers
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
+    <img src="docs/images/banner-light.png" alt="Prime Intellect" width="312">
+  </picture>
+</p>
+
+---
+
+<h3 align="center">
+renderers: Messages to Tokens and Back
+</h3>
+
+---
+
+<p align="center">
+  <a href="https://github.com/PrimeIntellect-ai/renderers/actions/workflows/style.yml">
+    <img src="https://github.com/PrimeIntellect-ai/renderers/actions/workflows/style.yml/badge.svg" alt="Style">
+  </a>
+  <a href="https://github.com/PrimeIntellect-ai/renderers/actions/workflows/test.yml">
+    <img src="https://github.com/PrimeIntellect-ai/renderers/actions/workflows/test.yml/badge.svg" alt="Test">
+  </a>
+</p>
 
 `renderers` turns chat messages into the token IDs a model expects, and the tokens it samples back into messages. It covers text, images, audio, reasoning and tool calls for the models [listed below](#supported-models).
 
@@ -107,33 +129,33 @@ renderer = create_renderer(tokenizer, chat_template_kwargs={"clear_thinking": Fa
 
 ## Supported models
 
-| Models | Renderer | Media |
-| --- | --- | --- |
-| Qwen3 | `qwen3` | |
-| Qwen3 2507, Qwen3-Next | `qwen3-instruct-2507`, `qwen3-thinking-2507` | |
-| Qwen3-VL | `qwen3-vl` | images |
-| Qwen3.5, 3.6, 3.8 | `qwen3.5`, `qwen3.6`, `qwen3.8` | images |
-| Qwen4 | `qwen4` | images |
-| GLM-4.5-Air | `glm-4.5` | |
-| GLM-4.7-Flash, GLM-5, 5.1, 5.3 | `glm-5`, `glm-5.1`, `glm-5.3` | |
-| GLM-5.3-Flash | `glm-5.3-flash` | images\* |
-| DeepSeek V3, R1, R1-0528 | `deepseek-v3`, `deepseek-r1`, `deepseek-r1-0528` | |
-| DeepSeek V4 Flash 0731, V4.1 Flash\*\* | `deepseek-v4`, `deepseek-v4.1` | |
-| Kimi K2 | `kimi-k2` | |
-| Kimi K2.5, K2.6 | `kimi-k2.5` | images |
-| MiniMax M2, M2.1, M2.5 | `minimax-m2` | |
-| Gemma 4 | `gemma4` | images |
-| gpt-oss | `gpt-oss` | |
-| Llama 3.2 | `llama-3` | |
-| Nemotron 3 Nano, Super, Ultra | `nemotron-3`, `nemotron-3-ultra` | |
-| Nemotron 3.5 Lightning, Super EA | `nemotron-3.5` | images (Super EA) |
-| Laguna XS.2, M.1, XS-2.1, S-2.1 | `laguna-xs.2`, `laguna-m.1`, `laguna-xs-2.1`, `laguna-s-2.1` | |
-| Hy3 | `hy3` | |
-| Muse Glimmer | `muse-glimmer` | images\* |
-| Inkling, Inkling Small | `inkling` | images, audio |
-| Inkling 2 Small, Mini | `inkling-2` | |
-| INTELLECT-4 | `intellect-4` | |
-| Prime Intellect's Qwen3 0.6B, 1.7B | `prime-qwen3` | |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Provider&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | Models | Renderer | Media |
+| --- | --- | --- | --- |
+| <img src="docs/images/logos/qwen.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Qwen | Qwen3 | `qwen3` | |
+| | Qwen3 2507, Qwen3-Next | `qwen3-instruct-2507`, `qwen3-thinking-2507` | |
+| | Qwen3-VL | `qwen3-vl` | images |
+| | Qwen3.5, 3.6, 3.8 | `qwen3.5`, `qwen3.6`, `qwen3.8` | images |
+| | Qwen4 | `qwen4` | images |
+| <img src="docs/images/logos/zai.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Z.ai | GLM-4.5-Air | `glm-4.5` | |
+| | GLM-4.7-Flash, GLM-5, 5.1, 5.3 | `glm-5`, `glm-5.1`, `glm-5.3` | |
+| | GLM-5.3-Flash | `glm-5.3-flash` | images\* |
+| <img src="docs/images/logos/deepseek.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;DeepSeek | DeepSeek V3, R1, R1-0528 | `deepseek-v3`, `deepseek-r1`, `deepseek-r1-0528` | |
+| | DeepSeek V4 Flash 0731, V4.1 Flash\*\* | `deepseek-v4`, `deepseek-v4.1` | |
+| <img src="docs/images/logos/moonshotai.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Moonshot&nbsp;AI | Kimi K2 | `kimi-k2` | |
+| | Kimi K2.5, K2.6 | `kimi-k2.5` | images |
+| <img src="docs/images/logos/minimax.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;MiniMax | MiniMax M2, M2.1, M2.5 | `minimax-m2` | |
+| <img src="docs/images/logos/google.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Google | Gemma 4 | `gemma4` | images |
+| <img src="docs/images/logos/openai.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;OpenAI | gpt-oss | `gpt-oss` | |
+| <img src="docs/images/logos/meta.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Meta | Llama 3.2 | `llama-3` | |
+| | Muse Glimmer | `muse-glimmer` | images\* |
+| <img src="docs/images/logos/nvidia.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;NVIDIA | Nemotron 3 Nano, Super, Ultra | `nemotron-3`, `nemotron-3-ultra` | |
+| | Nemotron 3.5 Lightning, Super EA | `nemotron-3.5` | images (Super EA) |
+| <img src="docs/images/logos/poolside.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Poolside | Laguna XS.2, M.1, XS-2.1, S-2.1 | `laguna-xs.2`, `laguna-m.1`, `laguna-xs-2.1`, `laguna-s-2.1` | |
+| <img src="docs/images/logos/tencent.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Tencent | Hy3 | `hy3` | |
+| <img src="docs/images/logos/tml.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;TML | Inkling, Inkling Small | `inkling` | images, audio |
+| | Inkling 2 Small, Mini | `inkling-2` | |
+| <img src="docs/images/logos/prime-intellect.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Prime&nbsp;Intellect | INTELLECT-4 | `intellect-4` | |
+| | Qwen3 0.6B, 1.7B | `prime-qwen3` | |
 
 \* One placeholder per image. The inference engine has to process the images itself.
 

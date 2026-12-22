@@ -263,6 +263,10 @@ class TokenRenderer:
     media_kinds: tuple[str, ...] = ()
     media_roles: tuple[str, ...] = ("user", "tool")
 
+    # Whether a ``thinking`` part goes into the text, in think tags, because the
+    # template doesn't read ``reasoning_content``.
+    writes_thinking_as_text = False
+
     # Whether the bridge needs the ids of the previous calls, because the template
     # sorts the results like the calls, or because it writes the name of the tool.
     supports_previous_tool_call_ids = False
@@ -317,7 +321,11 @@ class TokenRenderer:
     def _set_parts(self, message: Message, content: list[Any]) -> None:
         role = message.get("role")
         parts, thinking = self._read_parts(role, content)
-        if thinking and message_reasoning(message) is None:
+        if thinking and self.writes_thinking_as_text:
+            text = parts.pop(0)["text"] if parts else ""
+            text = f"<think>{thinking}</think>{text}"
+            parts.insert(0, {"type": "text", "text": text})
+        elif thinking and message_reasoning(message) is None:
             message["reasoning_content"] = thinking
         texts = [part["text"] for part in parts if part.get("type") == "text"]
         if self.content_format == "string":

@@ -105,6 +105,17 @@ def test_masks_of_results_inside_an_assistant_message(renderer):
         assert owner != 1 or is_content == is_sampled
 
 
+def test_parts_of_results_inside_an_assistant_message(renderer):
+    def render(response):
+        responses = [{"name": "check", "response": response}]
+        return renderer.render([USER, _assistant("Done.", tool_responses=responses)])
+
+    parts = ["a", {"text": "b"}, {"type": "input_text", "text": "c"}]
+    assert render(parts).token_ids == render("abc").token_ids
+    with pytest.raises(ValueError, match="Unexpected content part"):
+        render([{"type": "unknown"}])
+
+
 def test_preserve_thinking_keeps_all_reasoning(tokenizer):
     config = Gemma4RendererConfig(enable_thinking=True, preserve_thinking=True)
     renderer = create_renderer(tokenizer, config)

@@ -463,6 +463,8 @@ class Gemma4Renderer(TokenRenderer):
 
         media: list[Any] = []
         if isinstance(response, list):
+            # Those in an assistant message haven't been read yet.
+            response, _ = self._read_parts("tool", response)
             media = [part for part in response if is_image_part(part)]
             response = text_of(response)
 

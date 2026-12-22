@@ -47,6 +47,8 @@ class KimiK2Renderer(TokenRenderer):
     but have no effect on the byte-level output.
     """
 
+    writes_thinking_as_text = True
+
     @property
     def is_prefix_stable(self) -> bool:
         """Whether full renders preserve completed conversation prefixes."""

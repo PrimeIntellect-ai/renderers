@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from functools import partial
 from typing import Any
 
@@ -219,14 +220,28 @@ class _ArrayType(_BaseType):
 
 
 class _EnumType(_BaseType):
+    _PYTHON_TYPES: dict[Any, Any] = {
+        "string": str,
+        "number": (int, float),
+        "integer": int,
+        "boolean": bool,
+    }
+
     def __init__(self, schema: dict[str, Any]):
         super().__init__(schema)
         self.enum = schema["enum"]
+        declared = schema.get("type")
+        if isinstance(declared, list):
+            if len(declared) > 2 or (len(declared) == 2 and "null" not in declared):
+                raise ValueError(f"Enum type {declared} is not supported")
+            declared = next((t for t in declared if t != "null"), "null")
+        expected = self._PYTHON_TYPES.get(declared, object)
+        for value in self.enum:
+            if value is not None and not isinstance(value, expected):
+                raise ValueError(f"Enum value {value} is not a {declared}")
 
     def to_typescript_style(self, indent: str = "") -> str:
-        return " | ".join(
-            f'"{e}"' if isinstance(e, str) else json.dumps(e) for e in self.enum
-        )
+        return " | ".join(f'"{e}"' if isinstance(e, str) else str(e) for e in self.enum)
 
 
 class _AnyOfType(_BaseType):
@@ -296,8 +311,10 @@ class _TypedParam:
     def to_typescript_style(self, indent: str = "") -> str:
         comments = self.type_.format_docstring(indent)
         if self.default is not None:
-            default_repr = json.dumps(self.default, ensure_ascii=False)
-            comments += f"{indent}// Default: {default_repr}\n"
+            default = self.default
+            if not isinstance(default, (int, float)):  # these print as in Python
+                default = json.dumps(default, ensure_ascii=False)
+            comments += f"{indent}// Default: {default}\n"
         opt = "?" if self.optional else ""
         return (
             comments
@@ -408,6 +425,28 @@ def _encode_tools_typescript(tools: list[ToolSpec]) -> str:
         return ""
     functions_str = "\n".join(functions)
     return "# Tools\n\n## functions\nnamespace functions {\n" + functions_str + "\n}\n"
+
+
+def _sort_keys(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _sort_keys(v) for k, v in sorted(value.items())}
+    if isinstance(value, list):
+        return [_sort_keys(item) for item in value]
+    return value
+
+
+def _declare_tools(tools: list[ToolSpec]) -> str:
+    """Declare ``tools`` as the official tokenizer does.
+
+    That is TypeScript, or JSON when a schema has something that the TypeScript
+    converter does not know, such as ``oneOf`` or ``const``.
+    """
+    tools = _sort_keys(tools)
+    try:
+        declaration = _encode_tools_typescript(tools)
+    except Exception:  # noqa: BLE001 - the official tokenizer catches all, too
+        declaration = ""
+    return declaration or json.dumps(tools, separators=(",", ":"), ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------
@@ -752,17 +791,15 @@ class KimiK25Renderer(TokenRenderer):
 
         # ── Tool declaration prefix (comes first) ──
         # K2.5/K2.6's tokenizer auto-computes ``tools_ts_str`` and threads
-        # it into apply_chat_template, so the template's TS branch always
-        # fires when tools are present. Match that with our own TS encoder.
-        # The tools-TS body is recoverable from the ``tools`` argument, so
+        # it into apply_chat_template. Match that with our own TS encoder.
+        # The declaration is recoverable from the ``tools`` argument, so
         # we attribute the entire tool_declare emission as scaffold —
         # consistent with Qwen3's tools-header treatment.
         if tools:
-            tools_ts = _encode_tools_typescript(tools)
             out.special(self._im_system)
             out.text("tool_declare")
             out.special(self._im_middle)
-            out.text(tools_ts)
+            out.text(_declare_tools(tools))
             out.special(self._im_end)
 
         # ── Iterate messages ─────────────────────────────────────────

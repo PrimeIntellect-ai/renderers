@@ -72,6 +72,10 @@ _TOOLS_INSTRUCTIONS = (
 )
 
 
+def _tojson(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _render_extra_keys(obj: dict[str, Any], handled_keys: set[str]) -> list[str]:
     """Render extra dict keys as XML, mirroring the HF template's render_extra_keys macro.
 
@@ -82,7 +86,7 @@ def _render_extra_keys(obj: dict[str, Any], handled_keys: set[str]) -> list[str]
         if key in handled_keys:
             continue
         if isinstance(value, (dict, list)):
-            lines.append(f"<{key}>{json.dumps(value)}</{key}>")
+            lines.append(f"<{key}>{_tojson(value)}</{key}>")
         else:
             lines.append(f"<{key}>{value!s}</{key}>")
     return lines
@@ -214,37 +218,30 @@ class Nemotron3Renderer(TokenRenderer):
         # envelope by unwrapping before formatting.
         if "function" in tool and isinstance(tool["function"], dict):
             tool = tool["function"]
-        lines = [
-            "<function>",
-            f"<name>{tool['name']}</name>",
-        ]
-        description = tool.get("description", "").strip()
-        if description:
+        lines = ["<function>", f"<name>{tool['name']}</name>"]
+        if "description" in tool:
+            description = str(tool["description"]).strip()
             lines.append(f"<description>{description}</description>")
         lines.append("<parameters>")
-        params = tool.get("parameters") or {}
-        if isinstance(params, dict) and "properties" in params:
-            for param_name, param_fields in params["properties"].items():
-                lines.append("<parameter>")
-                lines.append(f"<name>{param_name}</name>")
-                if "type" in param_fields:
-                    lines.append(f"<type>{param_fields['type']!s}</type>")
-                if "description" in param_fields:
-                    lines.append(
-                        f"<description>{param_fields['description'].strip()}</description>"
-                    )
-                if "enum" in param_fields:
-                    lines.append(f"<enum>{json.dumps(param_fields['enum'])}</enum>")
-                lines.extend(
-                    _render_extra_keys(
-                        param_fields, {"name", "type", "description", "enum"}
-                    )
-                )
-                lines.append("</parameter>")
-        if isinstance(params, dict):
-            lines.extend(_render_extra_keys(params, {"type", "properties", "required"}))
-        if isinstance(params, dict) and "required" in params:
-            lines.append(f"<required>{json.dumps(params['required'])}</required>")
+        params = tool.get("parameters")
+        params = params if isinstance(params, dict) else {}
+        properties = params.get("properties")
+        for name, schema in properties.items() if isinstance(properties, dict) else ():
+            # A schema can also be a bare ``true`` or ``false``.
+            schema = schema if isinstance(schema, dict) else {}
+            lines += ["<parameter>", f"<name>{name}</name>"]
+            if "type" in schema:
+                lines.append(f"<type>{schema['type']!s}</type>")
+            if "description" in schema:
+                description = str(schema["description"]).strip()
+                lines.append(f"<description>{description}</description>")
+            if "enum" in schema:
+                lines.append(f"<enum>{_tojson(schema['enum'])}</enum>")
+            lines += _render_extra_keys(schema, {"name", "type", "description", "enum"})
+            lines.append("</parameter>")
+        lines += _render_extra_keys(params, {"type", "properties", "required"})
+        if "required" in params:
+            lines.append(f"<required>{_tojson(params['required'])}</required>")
         lines.append("</parameters>")
         lines.extend(
             _render_extra_keys(tool, {"type", "name", "description", "parameters"})

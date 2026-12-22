@@ -178,39 +178,39 @@ def _unwrap_tool(tool: ToolSpec) -> Mapping[str, Any]:
     return tool
 
 
+def _format_block(fields: list[str], block_type: str) -> str:
+    """The template closes a block together with its type, so one without a type stays open."""
+    out = "{" + "".join(f"{field}," for field in fields)
+    return out + f"type:{_ESCAPE}{block_type}{_ESCAPE}}}" if block_type else out
+
+
 def _format_function_declaration(tool: ToolSpec) -> str:
     function = _unwrap_tool(tool)
     name = function.get("name") or ""
-    description = function.get("description") or ""
+    description = function.get("description", "")
     out = f"declaration:{name}{{description:{_ESCAPE}{description}{_ESCAPE}"
     params = function.get("parameters")
     if isinstance(params, Mapping) and params:
-        param_fields: list[str] = []
+        fields: list[str] = []
+        required = params.get("required") or []
         properties = params.get("properties")
         if isinstance(properties, Mapping) and properties:
-            param_fields.append(
-                "properties:{"
-                + _format_parameters(properties, params.get("required") or [])
-                + "}"
-            )
-        required = params.get("required")
+            fields.append(f"properties:{{{_format_parameters(properties, required)}}}")
         if required:
-            vals = ",".join(f"{_ESCAPE}{item}{_ESCAPE}" for item in required)
-            param_fields.append(f"required:[{vals}]")
-        if params.get("type"):
-            param_fields.append(f"type:{_ESCAPE}{str(params['type']).upper()}{_ESCAPE}")
-        out += ",parameters:{" + ",".join(param_fields) + "}"
+            names = ",".join(f"{_ESCAPE}{item}{_ESCAPE}" for item in required)
+            fields.append(f"required:[{names}]")
+        params_type = str(params.get("type") or "").upper()
+        out += ",parameters:" + _format_block(fields, params_type)
     if "response" in function:
-        response = function.get("response")
+        response = function["response"]
         response = response if isinstance(response, Mapping) else {}
-        response_fields: list[str] = []
+        fields = []
         if response.get("description"):
-            response_fields.append(
-                f"description:{_ESCAPE}{response['description']}{_ESCAPE}"
-            )
-        if str(response.get("type") or "").upper() == "OBJECT":
-            response_fields.append(f"type:{_ESCAPE}OBJECT{_ESCAPE}")
-        out += ",response:{" + ",".join(response_fields) + "}"
+            fields.append(f"description:{_ESCAPE}{response['description']}{_ESCAPE}")
+        response_type = str(response.get("type") or "").upper()
+        out += ",response:" + _format_block(
+            fields, response_type if response_type == "OBJECT" else ""
+        )
     return out + "}"
 
 

@@ -103,6 +103,8 @@ MODEL_CATALOG = (
         extra_suites={"tool-arg-types"},
     ),
     _model("PrimeIntellect/Qwen3-1.7B", shared=False, roundtrip=False),
+    _model("PrimeIntellect/INTELLECT-3", bridge=True, extra_suites={"tool-arg-types"}),
+    _model("PrimeIntellect/INTELLECT-3.1", shared=False, roundtrip=False),
     _model("Qwen/Qwen3.5-0.8B", shared=False, roundtrip=False),
     _model("Qwen/Qwen3.5-2B", shared=False, roundtrip=False),
     _model("Qwen/Qwen3.5-4B", shared=False, roundtrip=False),
@@ -411,6 +413,7 @@ SCENARIOS = (
         ],
         only_renderers={
             "prime-qwen3",
+            "intellect-3",
             "kimi-k2",
             "nemotron-3",
             "nemotron-3-ultra",
@@ -609,6 +612,7 @@ SCENARIOS = (
         tools=TOOLS,
         only_renderers={
             "prime-qwen3",
+            "intellect-3",
             "nemotron-3",
             "nemotron-3-ultra",
             "nemotron-3.5",
@@ -626,6 +630,7 @@ SCENARIOS = (
         ],
         only_renderers={
             "prime-qwen3",
+            "intellect-3",
             "nemotron-3",
             "nemotron-3-ultra",
             "nemotron-3.5",

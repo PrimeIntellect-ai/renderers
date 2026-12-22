@@ -30,6 +30,7 @@ product in `tests/test_parity.py`.
 | Qwen3 / Qwen3-Next Instruct-2507 | `Qwen3Instruct2507RendererConfig` | - | - |
 | Qwen3 / Qwen3-Next Thinking-2507 | `Qwen3Thinking2507RendererConfig` | - | - |
 | PrimeIntellect Qwen3 | `PrimeQwen3RendererConfig` | - | - |
+| INTELLECT-3 / 3.1 | `Intellect3RendererConfig` | - | - |
 | Qwen3.5 | `Qwen35RendererConfig` | `enable_thinking`, `add_vision_id` | `image_cache_max` |
 | Qwen3.6 | `Qwen36RendererConfig` | `enable_thinking`, `add_vision_id`, `preserve_thinking` | `image_cache_max` |
 | Qwen3.8 | `Qwen38RendererConfig` | `enable_thinking`, `add_vision_id`, `preserve_thinking`, `reasoning_effort` | `image_cache_max` |

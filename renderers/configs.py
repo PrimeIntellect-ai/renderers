@@ -165,6 +165,13 @@ class PrimeQwen3RendererConfig(BaseRendererConfig):
     _template_fields = frozenset()
 
 
+class Intellect3RendererConfig(BaseRendererConfig):
+    """INTELLECT-3 / 3.1 renderer config."""
+
+    name: Literal["intellect-3"] = "intellect-3"
+    _template_fields = frozenset()
+
+
 class Qwen35RendererConfig(BaseRendererConfig):
     """Qwen3.5 renderer config."""
 
@@ -1222,6 +1229,7 @@ RendererConfig = Annotated[
         DeepSeekR10528RendererConfig,
         DeepSeekV4RendererConfig,
         DeepSeekV41RendererConfig,
+        Intellect3RendererConfig,
         Intellect4RendererConfig,
         CustomRendererConfig,
     ],
@@ -1279,6 +1287,7 @@ _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
     "deepseek-r1-0528": DeepSeekR10528RendererConfig,
     "deepseek-v4": DeepSeekV4RendererConfig,
     "deepseek-v4.1": DeepSeekV41RendererConfig,
+    "intellect-3": Intellect3RendererConfig,
     "intellect-4": Intellect4RendererConfig,
 }
 

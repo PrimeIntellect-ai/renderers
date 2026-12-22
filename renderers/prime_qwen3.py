@@ -23,7 +23,7 @@ from renderers.base import (
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
 )
-from renderers.configs import PrimeQwen3RendererConfig
+from renderers.configs import Intellect3RendererConfig, PrimeQwen3RendererConfig
 from renderers.parsing import parse_qwen35
 from renderers.stream import TokenRenderer
 
@@ -199,6 +199,9 @@ class _TokenBuilder:
 class PrimeQwen3Renderer(TokenRenderer):
     """Renderer for PrimeIntellect/Qwen3-0.6B and Qwen3-1.7B."""
 
+    _default_tool_system = _DEFAULT_TOOL_SYSTEM
+    _prompt_opens_think = False
+
     @property
     def is_prefix_stable(self) -> bool:
         """Whether full renders preserve completed conversation prefixes."""
@@ -207,7 +210,7 @@ class PrimeQwen3Renderer(TokenRenderer):
     def __init__(
         self,
         tokenizer: Tokenizer,
-        config: PrimeQwen3RendererConfig | None = None,
+        config: PrimeQwen3RendererConfig | Intellect3RendererConfig | None = None,
     ):
         self._tokenizer = tokenizer
         self.config = config or PrimeQwen3RendererConfig()
@@ -261,7 +264,7 @@ class PrimeQwen3Renderer(TokenRenderer):
             if first_is_system:
                 system_segments.append((self._content(messages[0]), True))
             else:
-                system_segments.append((_DEFAULT_TOOL_SYSTEM, False))
+                system_segments.append((self._default_tool_system, False))
 
             if tools:
                 tools_text = _TOOLS_HEADER
@@ -382,25 +385,7 @@ class PrimeQwen3Renderer(TokenRenderer):
                 sampled=False,
                 content=False,
             )
-            builder.emit_special(
-                self._think,
-                message_index,
-                sampled=True,
-                content=True,
-            )
-            if reasoning:
-                builder.emit_text(
-                    str(reasoning).strip(),
-                    message_index,
-                    sampled=True,
-                    content=True,
-                )
-            builder.emit_special(
-                self._think_end,
-                message_index,
-                sampled=True,
-                content=True,
-            )
+            self._render_reasoning(reasoning, message_index, builder)
             if content.strip():
                 builder.emit_text(
                     "\n" + content.strip(),
@@ -427,6 +412,38 @@ class PrimeQwen3Renderer(TokenRenderer):
             content=False,
         )
 
+    def _render_reasoning(
+        self,
+        reasoning: str | None,
+        message_index: int,
+        builder: _TokenBuilder,
+    ) -> None:
+        # What the prompt already wrote is not sampled.
+        sampled = not self._prompt_opens_think
+        builder.emit_special(
+            self._think, message_index, sampled=sampled, content=sampled
+        )
+        builder.emit_text(
+            str(reasoning or "").strip(),
+            message_index,
+            sampled=True,
+            content=True,
+        )
+        builder.emit_special(self._think_end, message_index, sampled=True, content=True)
+
+    def _render_before_tool_calls(
+        self,
+        message: Message,
+        message_index: int,
+        builder: _TokenBuilder,
+    ) -> None:
+        content = message.get("content")
+        trimmed_content = content.strip() if isinstance(content, str) else ""
+        opener_segments = [("assistant\n", False)]
+        if trimmed_content:
+            opener_segments.append((trimmed_content + "\n\n", True))
+        builder.emit_assistant_segments(opener_segments, message_index)
+
     def _render_assistant_tool_calls(
         self,
         message: Message,
@@ -439,12 +456,7 @@ class PrimeQwen3Renderer(TokenRenderer):
             sampled=False,
             content=False,
         )
-        content = message.get("content")
-        trimmed_content = content.strip() if isinstance(content, str) else ""
-        opener_segments = [("assistant\n", False)]
-        if trimmed_content:
-            opener_segments.append((trimmed_content + "\n\n", True))
-        builder.emit_assistant_segments(opener_segments, message_index)
+        self._render_before_tool_calls(message, message_index, builder)
 
         tool_calls = message.get("tool_calls") or []
         for tool_call_index, tool_call in enumerate(tool_calls):
@@ -599,6 +611,8 @@ class PrimeQwen3Renderer(TokenRenderer):
             sampled=False,
             content=False,
         )
+        if self._prompt_opens_think:
+            builder.emit_special(self._think, -1, sampled=False, content=False)
 
     def parse_response(
         self,

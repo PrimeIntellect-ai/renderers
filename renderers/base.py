@@ -1023,6 +1023,9 @@ MODEL_RENDERER_MAP: dict[str, str] = {
     # template with XML tool definitions and calls.
     "PrimeIntellect/Qwen3-0.6B": "prime-qwen3",
     "PrimeIntellect/Qwen3-1.7B": "prime-qwen3",
+    "PrimeIntellect/INTELLECT-3": "intellect-3",
+    "PrimeIntellect/INTELLECT-3-FP8": "intellect-3",
+    "PrimeIntellect/INTELLECT-3.1": "intellect-3",
     # Qwen3.5. All seven sizes share the same renderer. The 4B / 9B /
     # 35B-A3B / 122B-A10B / 397B-A17B chat template defaults
     # ``enable_thinking=true`` (open ``<think>\n`` at the gen prompt);
@@ -1455,6 +1458,7 @@ def _populate_registry():
     from renderers.hy3 import Hy3Renderer
     from renderers.inkling import InklingRenderer
     from renderers.inkling2 import Inkling2Renderer
+    from renderers.intellect3 import Intellect3Renderer
     from renderers.intellect4 import Intellect4Renderer
     from renderers.kimi_k2 import KimiK2Renderer
     from renderers.kimi_k25 import KimiK25Renderer
@@ -1508,6 +1512,7 @@ def _populate_registry():
             "deepseek-v4": DeepSeekV4Renderer,
             "deepseek-v4.1": DeepSeekV41Renderer,
             "hy3": Hy3Renderer,
+            "intellect-3": Intellect3Renderer,
             "intellect-4": Intellect4Renderer,
             "inkling": InklingRenderer,
             "inkling-2": Inkling2Renderer,

@@ -199,6 +199,7 @@ _TOOL_CALLS = {
     "qwen3.8": _QWEN_XML_CALL,
     "qwen4": _QWEN_XML_CALL,
     "prime-qwen3": _QWEN_XML_CALL,
+    "intellect-3": _QWEN_XML_CALL,
     "nemotron-3": _QWEN_XML_CALL,
     "nemotron-3-ultra": _QWEN_XML_CALL,
     "nemotron-3.5": _QWEN_XML_CALL,

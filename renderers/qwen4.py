@@ -37,9 +37,7 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    _content_mask_or_empty,
     _require_transformers,
-    extract_message_tool_names,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -50,6 +48,7 @@ from renderers.configs import Qwen4RendererConfig
 from renderers.parsing import parse_qwen4
 from renderers.qwen3_vl import _image_hash, _load_pil_image, _store_image
 from renderers.reasoning import prompt_ends_in_reasoning, scan_reasoning
+from renderers.stream import TokenRenderer, TokenStream, merge_mm_data
 
 _IM_START = "<|im_start|>"
 _IM_END = "<|im_end|>"
@@ -298,7 +297,7 @@ def _is_user_query(msg: Message) -> bool:
     return msg.get("role") == "user"
 
 
-class Qwen4Renderer:
+class Qwen4Renderer(TokenRenderer):
     """Deterministic message-to-token renderer for Qwen4 models."""
 
     supports_process_multimodal = True
@@ -358,13 +357,6 @@ class Qwen4Renderer:
     def mm_token_type_id_map(self) -> dict[int, int]:
         """Token-id to modality marker (1 = image, 2 = video)."""
         return {self._image_pad: 1, self._video_pad: 2}
-
-    def _token_id(self, token: str) -> int:
-        tid = self._tokenizer.convert_tokens_to_ids(token)
-        assert isinstance(tid, int) and tid != self._tokenizer.unk_token_id, (
-            f"Special token {token!r} not found in tokenizer vocabulary"
-        )
-        return tid
 
     def _encode_special(self, text: str) -> list[int]:
         """Encode protocol scaffolding with special tokens recognized."""
@@ -445,36 +437,15 @@ class Qwen4Renderer:
         add_generation_prompt: bool = False,
         process_multimodal: bool = True,
     ) -> RenderedTokens:
-        tokens: list[int] = []
-        indices: list[int] = []
-        sampled: list[bool] = []
-        content_mask: list[bool] = []
+        out = TokenStream(self._tokenizer)
         mm_hashes: dict[str, list[str]] = {}
         mm_placeholders: dict[str, list[PlaceholderRange]] = {}
         mm_items: dict[str, list[dict[str, Any]]] = {}
 
-        def emit_ids(
-            ids: list[int], msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            if not ids:
-                return
-            tokens.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
-
-        def emit_special_id(
-            token_id: int, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            tokens.append(token_id)
-            indices.append(msg_idx)
-            sampled.append(is_sampled)
-            content_mask.append(is_content)
-
         def emit_special_text(
             text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
         ) -> None:
-            emit_ids(
+            out.ids(
                 self._encode_special(text),
                 msg_idx,
                 is_sampled=is_sampled,
@@ -484,7 +455,7 @@ class Qwen4Renderer:
         def emit_data_text(
             text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
         ) -> None:
-            emit_ids(
+            out.ids(
                 self._encode_data(text),
                 msg_idx,
                 is_sampled=is_sampled,
@@ -493,31 +464,25 @@ class Qwen4Renderer:
 
         def emit_image(part: dict[str, Any], msg_idx: int, *, is_content: bool) -> None:
             if process_multimodal:
-                _, out, num_tokens, image_hash = self._process_image(part)
+                _, features, num_tokens, image_hash = self._process_image(part)
             else:
-                out = image_hash = None
+                features = image_hash = None
                 num_tokens = 1
-            emit_special_id(
-                self._vision_start, msg_idx, is_sampled=False, is_content=False
-            )
-            offset = len(tokens)
+            out.special(self._vision_start, msg_idx)
+            offset = len(out.token_ids)
             for _ in range(num_tokens):
-                emit_special_id(
-                    self._image_pad, msg_idx, is_sampled=False, is_content=is_content
-                )
-            emit_special_id(
-                self._vision_end, msg_idx, is_sampled=False, is_content=False
-            )
+                out.special(self._image_pad, msg_idx, is_content=is_content)
+            out.special(self._vision_end, msg_idx)
             if process_multimodal:
-                assert out is not None and image_hash is not None
+                assert features is not None and image_hash is not None
                 mm_hashes.setdefault("image", []).append(image_hash)
                 mm_placeholders.setdefault("image", []).append(
                     PlaceholderRange(offset=offset, length=num_tokens)
                 )
                 mm_items.setdefault("image", []).append(
                     {
-                        "pixel_values": out["pixel_values"],
-                        "image_grid_thw": out["image_grid_thw"],
+                        "pixel_values": features["pixel_values"],
+                        "image_grid_thw": features["image_grid_thw"],
                     }
                 )
 
@@ -726,36 +691,10 @@ class Qwen4Renderer:
         if add_generation_prompt:
             self._emit_generation_prompt(emit_special_text)
 
-        mm_data: MultiModalData | None = None
-        if mm_hashes or mm_placeholders or mm_items:
-            mm_data = MultiModalData(
-                mm_hashes=mm_hashes,
-                mm_placeholders=mm_placeholders,
-                mm_items=mm_items,
-            )
-
-        return RenderedTokens(
-            token_ids=tokens,
-            message_indices=indices,
-            sampled_mask=sampled,
-            is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-            message_roles=[m.get("role") or "" for m in messages],
-            message_tool_names=extract_message_tool_names(messages),
-            multi_modal_data=mm_data,
-        )
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
+        return out.rendered(
             messages,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
-        ).token_ids
+            multi_modal_data=merge_mm_data(None, mm_hashes, mm_placeholders, mm_items),
+        )
 
     def parse_response(
         self,
@@ -853,39 +792,10 @@ class Qwen4Renderer:
         if previous_ids is None:
             return None
 
-        tokens: list[int] = list(previous_ids)
-        indices: list[int] = [-1] * len(previous_ids)
-        sampled: list[bool] = [False] * len(previous_ids)
-        content_mask: list[bool] = [False] * len(previous_ids)
+        out = TokenStream(self._tokenizer, previous_ids)
         new_hashes: dict[str, list[str]] = {}
         new_placeholders: dict[str, list[PlaceholderRange]] = {}
         new_items: dict[str, list[dict[str, Any]]] = {}
-
-        def emit_ids(
-            ids: list[int],
-            msg_idx: int,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            if not ids:
-                return
-            tokens.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
-
-        def emit_special_id(
-            token_id: int,
-            msg_idx: int,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            tokens.append(token_id)
-            indices.append(msg_idx)
-            sampled.append(is_sampled)
-            content_mask.append(is_content)
 
         def emit_special_text(
             text: str,
@@ -894,7 +804,7 @@ class Qwen4Renderer:
             is_sampled: bool = False,
             is_content: bool = False,
         ) -> None:
-            emit_ids(
+            out.ids(
                 self._encode_special(text),
                 msg_idx,
                 is_sampled=is_sampled,
@@ -908,7 +818,7 @@ class Qwen4Renderer:
             is_sampled: bool = False,
             is_content: bool = False,
         ) -> None:
-            emit_ids(
+            out.ids(
                 self._encode_data(text),
                 msg_idx,
                 is_sampled=is_sampled,
@@ -917,25 +827,25 @@ class Qwen4Renderer:
 
         def emit_image(part: dict[str, Any], msg_idx: int) -> None:
             if process_multimodal:
-                _, out, num_tokens, image_hash = self._process_image(part)
+                _, features, num_tokens, image_hash = self._process_image(part)
             else:
-                out = image_hash = None
+                features = image_hash = None
                 num_tokens = 1
-            emit_special_id(self._vision_start, msg_idx)
-            offset = len(tokens)
+            out.special(self._vision_start, msg_idx)
+            offset = len(out.token_ids)
             for _ in range(num_tokens):
-                emit_special_id(self._image_pad, msg_idx, is_content=True)
-            emit_special_id(self._vision_end, msg_idx)
+                out.special(self._image_pad, msg_idx, is_content=True)
+            out.special(self._vision_end, msg_idx)
             if process_multimodal:
-                assert out is not None and image_hash is not None
+                assert features is not None and image_hash is not None
                 new_hashes.setdefault("image", []).append(image_hash)
                 new_placeholders.setdefault("image", []).append(
                     PlaceholderRange(offset=offset, length=num_tokens)
                 )
                 new_items.setdefault("image", []).append(
                     {
-                        "pixel_values": out["pixel_values"],
-                        "image_grid_thw": out["image_grid_thw"],
+                        "pixel_values": features["pixel_values"],
+                        "image_grid_thw": features["image_grid_thw"],
                     }
                 )
 
@@ -987,46 +897,14 @@ class Qwen4Renderer:
 
         self._emit_generation_prompt(emit_special_text)
 
-        merged_hashes: dict[str, list[str]] = (
-            {k: list(v) for k, v in previous_multi_modal_data.mm_hashes.items()}
-            if process_multimodal and previous_multi_modal_data
-            else {}
-        )
-        merged_placeholders: dict[str, list[PlaceholderRange]] = (
-            {k: list(v) for k, v in previous_multi_modal_data.mm_placeholders.items()}
-            if process_multimodal and previous_multi_modal_data
-            else {}
-        )
-        merged_items: dict[str, list[dict[str, Any]]] = (
-            {k: list(v) for k, v in previous_multi_modal_data.mm_items.items()}
-            if process_multimodal and previous_multi_modal_data
-            else {}
-        )
-        for modality, vals in new_hashes.items():
-            merged_hashes.setdefault(modality, []).extend(vals)
-        for modality, vals in new_placeholders.items():
-            merged_placeholders.setdefault(modality, []).extend(vals)
-        for modality, vals in new_items.items():
-            merged_items.setdefault(modality, []).extend(vals)
-
-        bridge_roles = [m.get("role") or "" for m in new_messages]
-        bridge_tool_names = extract_message_tool_names(new_messages)
-        mm_data: MultiModalData | None = None
-        if merged_hashes or merged_placeholders or merged_items:
-            mm_data = MultiModalData(
-                mm_hashes=merged_hashes,
-                mm_placeholders=merged_placeholders,
-                mm_items=merged_items,
-            )
-
-        return RenderedTokens(
-            token_ids=tokens,
-            message_indices=indices,
-            sampled_mask=sampled,
-            is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-            message_roles=bridge_roles,
-            message_tool_names=bridge_tool_names,
-            multi_modal_data=mm_data,
+        return out.rendered(
+            new_messages,
+            multi_modal_data=merge_mm_data(
+                previous_multi_modal_data if process_multimodal else None,
+                new_hashes,
+                new_placeholders,
+                new_items,
+            ),
         )
 
 

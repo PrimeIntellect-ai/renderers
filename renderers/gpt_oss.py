@@ -66,6 +66,7 @@ from renderers.base import (
 )
 from renderers.configs import GptOssRendererConfig
 from renderers.parsing import harmony_blocks, parse_gpt_oss
+from renderers.stream import TokenRenderer
 
 
 def _reasoning_effort(effort: str | None) -> ReasoningEffort:
@@ -120,7 +121,7 @@ def _arguments_to_str(arguments: Any) -> str:
     return json.dumps(arguments, ensure_ascii=False)
 
 
-class GptOssRenderer:
+class GptOssRenderer(TokenRenderer):
     """Deterministic message → token renderer for OpenAI gpt-oss (harmony)."""
 
     @property
@@ -169,18 +170,6 @@ class GptOssRenderer:
         self._constrain = self._token_id("<|constrain|>")
 
     # ── token utilities ──────────────────────────────────────────────────────
-
-    def _token_id(self, token: str) -> int:
-        tid = self._tokenizer.convert_tokens_to_ids(token)
-        assert isinstance(tid, int) and tid != self._tokenizer.unk_token_id, (
-            f"Special token {token!r} not found in tokenizer vocabulary"
-        )
-        return tid
-
-    def _encode(self, text: str) -> list[int]:
-        if not text:
-            return []
-        return self._tokenizer.encode(text, add_special_tokens=False)
 
     def _prefix_content_mask(
         self,
@@ -446,19 +435,6 @@ class GptOssRenderer:
             message_roles=[m.get("role") or "" for m in messages],
             message_tool_names=extract_message_tool_names(messages),
         )
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
-            messages,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
-        ).token_ids
 
     def _response_prefix(
         self, token_ids: list[int], prompt_ids: list[int] | None

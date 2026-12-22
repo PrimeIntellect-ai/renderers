@@ -61,6 +61,7 @@ from renderers.base import (
     should_rerender_for_thinking_retention,
 )
 from renderers.configs import Intellect4RendererConfig
+from renderers.stream import TokenRenderer
 
 BOS = "<｜begin▁of▁sentence｜>"
 EOS = "<｜end▁of▁sentence｜>"
@@ -244,7 +245,7 @@ class _Builder:
         )
 
 
-class Intellect4Renderer:
+class Intellect4Renderer(TokenRenderer):
     config_class = Intellect4RendererConfig
     is_prefix_stable = True
     # ``bridge_to_next_turn`` takes ``previous_tool_call_ids``; callers that hold
@@ -316,17 +317,6 @@ class Intellect4Renderer:
         if in_environment:
             builder.special(self._close["environment"], -1)
         return builder.build(messages, tool_names)
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
-            messages, tools=tools, add_generation_prompt=add_generation_prompt
-        ).token_ids
 
     def _field(
         self,

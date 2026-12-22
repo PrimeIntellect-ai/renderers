@@ -47,9 +47,6 @@ from renderers.base import (
     RenderedTokens,
     ToolSpec,
     Tokenizer,
-    _content_mask_or_empty,
-    attribute_text_segments,
-    extract_message_tool_names,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -57,6 +54,7 @@ from renderers.base import (
 )
 from renderers.configs import Llama3RendererConfig
 from renderers.parsing import parse_llama_3
+from renderers.stream import TokenRenderer, TokenStream
 
 # ---------------------------------------------------------------------------
 # Constants — must match the Jinja chat template's literal strings exactly.
@@ -88,7 +86,7 @@ _TOOLS_IN_USER_INTRO = (
 )
 
 
-class Llama3Renderer:
+class Llama3Renderer(TokenRenderer):
     """Deterministic message → token renderer for Llama-3.x Instruct models."""
 
     @property
@@ -124,18 +122,6 @@ class Llama3Renderer:
         # closes turns with ``<|eot_id|>``. We still treat eom as a stop
         # token so models that emit it terminate cleanly.
         self._eom = self._token_id("<|eom_id|>")
-
-    def _token_id(self, token: str) -> int:
-        tid = self._tokenizer.convert_tokens_to_ids(token)
-        assert isinstance(tid, int) and tid != self._tokenizer.unk_token_id, (
-            f"Special token {token!r} not found in tokenizer vocabulary"
-        )
-        return tid
-
-    def _encode(self, text: str) -> list[int]:
-        if not text:
-            return []
-        return self._tokenizer.encode(text, add_special_tokens=False)
 
     @staticmethod
     def _content_str(content: Any) -> str:
@@ -189,45 +175,10 @@ class Llama3Renderer:
         if not messages:
             raise ValueError("No messages provided.")
 
-        tokens: list[int] = []
-        indices: list[int] = []
-        sampled: list[bool] = []
-        content_mask: list[bool] = []
-
-        def emit_special(
-            token_id: int, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            tokens.append(token_id)
-            indices.append(msg_idx)
-            sampled.append(is_sampled)
-            content_mask.append(is_content)
-
-        def emit_text(
-            text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            ids = self._encode(text)
-            tokens.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
-
-        def emit_text_segments(
-            segments: list[tuple[str, bool]], msg_idx: int, *, is_sampled: bool
-        ) -> None:
-            """Tokenize concatenated wrap + body as one BPE pass; per-token
-            ``is_content`` follows each token's source segment. Lets the
-            scaffold/body split stay attributed without splitting the
-            encode call (which could shift BPE merges at the boundary)."""
-            for tok_id, is_content in attribute_text_segments(
-                self._tokenizer, segments
-            ):
-                tokens.append(tok_id)
-                indices.append(msg_idx)
-                sampled.append(is_sampled)
-                content_mask.append(is_content)
+        out = TokenStream(self._tokenizer)
 
         # ── 0. BOS ──────────────────────────────────────────────────
-        emit_special(self._bos, -1, is_sampled=False, is_content=False)
+        out.special(self._bos)
 
         # ── 1. System block (always emitted) ────────────────────────
         first_is_system = messages[0].get("role") == "system"
@@ -238,9 +189,9 @@ class Llama3Renderer:
             else ""
         )
 
-        emit_special(self._start_header, sys_idx, is_sampled=False, is_content=False)
-        emit_text("system", sys_idx, is_sampled=False, is_content=False)
-        emit_special(self._end_header, sys_idx, is_sampled=False, is_content=False)
+        out.special(self._start_header, sys_idx)
+        out.text("system", sys_idx)
+        out.special(self._end_header, sys_idx)
         # The Cutting Knowledge / Today Date preamble (and any tools-in-system
         # block) is template scaffold; only the caller's system content is
         # body. Route both through one BPE pass so the wrap/body boundary
@@ -257,8 +208,8 @@ class Llama3Renderer:
         sys_segments: list[tuple[str, bool]] = [(preamble, False)]
         if sys_text:
             sys_segments.append((sys_text, True))
-        emit_text_segments(sys_segments, sys_idx, is_sampled=False)
-        emit_special(self._eot, sys_idx, is_sampled=False, is_content=False)
+        out.segments(sys_segments, sys_idx)
+        out.special(self._eot, sys_idx)
 
         # ── 2. Body messages ────────────────────────────────────────
         body_messages = messages[1:] if first_is_system else messages
@@ -280,11 +231,9 @@ class Llama3Renderer:
                     f"message to be 'user'; got {first_user.get('role')!r}."
                 )
             user_idx = i + offset
-            emit_special(
-                self._start_header, user_idx, is_sampled=False, is_content=False
-            )
-            emit_text("user", user_idx, is_sampled=False, is_content=False)
-            emit_special(self._end_header, user_idx, is_sampled=False, is_content=False)
+            out.special(self._start_header, user_idx)
+            out.text("user", user_idx)
+            out.special(self._end_header, user_idx)
             user_preamble = "\n\n" + _TOOLS_IN_USER_INTRO
             for t in tools:
                 user_preamble += json.dumps(t, indent=4, ensure_ascii=False) + "\n\n"
@@ -292,8 +241,8 @@ class Llama3Renderer:
             user_segments: list[tuple[str, bool]] = [(user_preamble, False)]
             if user_content:
                 user_segments.append((user_content, True))
-            emit_text_segments(user_segments, user_idx, is_sampled=False)
-            emit_special(self._eot, user_idx, is_sampled=False, is_content=False)
+            out.segments(user_segments, user_idx)
+            out.special(self._eot, user_idx)
             i += 1
 
         # 2b. Remaining messages — plain user/assistant/tool/assistant-with-tool-calls.
@@ -307,19 +256,15 @@ class Llama3Renderer:
                 # Tool responses are conversation history the model never
                 # samples; the response body is caller content, the wrap is
                 # scaffold.
-                emit_special(
-                    self._start_header, msg_idx, is_sampled=False, is_content=False
-                )
-                emit_text("ipython", msg_idx, is_sampled=False, is_content=False)
-                emit_special(
-                    self._end_header, msg_idx, is_sampled=False, is_content=False
-                )
+                out.special(self._start_header, msg_idx)
+                out.text("ipython", msg_idx)
+                out.special(self._end_header, msg_idx)
                 tool_body = self._tool_response_str(msg.get("content"))
                 tool_segments: list[tuple[str, bool]] = [("\n\n", False)]
                 if tool_body:
                     tool_segments.append((tool_body, True))
-                emit_text_segments(tool_segments, msg_idx, is_sampled=False)
-                emit_special(self._eot, msg_idx, is_sampled=False, is_content=False)
+                out.segments(tool_segments, msg_idx)
+                out.special(self._eot, msg_idx)
             elif tool_calls:
                 if len(tool_calls) != 1:
                     raise ValueError(
@@ -334,83 +279,51 @@ class Llama3Renderer:
                     args_str = arguments
                 else:
                     args_str = json.dumps(arguments, ensure_ascii=False)
-                emit_special(
-                    self._start_header, msg_idx, is_sampled=False, is_content=False
-                )
-                emit_text("assistant", msg_idx, is_sampled=False, is_content=False)
-                emit_special(
-                    self._end_header, msg_idx, is_sampled=False, is_content=False
-                )
+                out.special(self._start_header, msg_idx)
+                out.text("assistant", msg_idx)
+                out.special(self._end_header, msg_idx)
                 # The ``\n\n`` after the header is gen-prompt scaffold the
                 # model never samples; the JSON tool-call body and the
                 # closing ``<|eot_id|>`` are the model's sampled emission.
-                emit_text("\n\n", msg_idx, is_sampled=False, is_content=False)
-                emit_text(
+                out.text("\n\n", msg_idx)
+                out.text(
                     '{"name": "' + name + '", "parameters": ' + args_str + "}",
                     msg_idx,
                     is_sampled=True,
                     is_content=True,
                 )
-                emit_special(self._eot, msg_idx, is_sampled=True, is_content=True)
+                out.special(self._eot, msg_idx, is_sampled=True, is_content=True)
             elif role == "assistant":
                 content = self._content_str(msg.get("content")).strip()
-                emit_special(
-                    self._start_header, msg_idx, is_sampled=False, is_content=False
-                )
-                emit_text("assistant", msg_idx, is_sampled=False, is_content=False)
-                emit_special(
-                    self._end_header, msg_idx, is_sampled=False, is_content=False
-                )
+                out.special(self._start_header, msg_idx)
+                out.text("assistant", msg_idx)
+                out.special(self._end_header, msg_idx)
                 # ``\n\n`` separator is scaffold (it's the generation prompt);
                 # the body and the closing ``<|eot_id|>`` are model-sampled.
-                emit_text("\n\n", msg_idx, is_sampled=False, is_content=False)
+                out.text("\n\n", msg_idx)
                 if content:
-                    emit_text(content, msg_idx, is_sampled=True, is_content=True)
-                emit_special(self._eot, msg_idx, is_sampled=True, is_content=True)
+                    out.text(content, msg_idx, is_sampled=True, is_content=True)
+                out.special(self._eot, msg_idx, is_sampled=True, is_content=True)
             else:
                 # user / non-leading system: caller content, never sampled.
                 content = self._content_str(msg.get("content")).strip()
-                emit_special(
-                    self._start_header, msg_idx, is_sampled=False, is_content=False
-                )
-                emit_text(role or "", msg_idx, is_sampled=False, is_content=False)
-                emit_special(
-                    self._end_header, msg_idx, is_sampled=False, is_content=False
-                )
+                out.special(self._start_header, msg_idx)
+                out.text(role or "", msg_idx)
+                out.special(self._end_header, msg_idx)
                 segments: list[tuple[str, bool]] = [("\n\n", False)]
                 if content:
                     segments.append((content, True))
-                emit_text_segments(segments, msg_idx, is_sampled=False)
-                emit_special(self._eot, msg_idx, is_sampled=False, is_content=False)
+                out.segments(segments, msg_idx)
+                out.special(self._eot, msg_idx)
 
         # ── 3. Generation prompt ────────────────────────────────────
         if add_generation_prompt:
-            emit_special(self._start_header, -1, is_sampled=False, is_content=False)
-            emit_text("assistant", -1, is_sampled=False, is_content=False)
-            emit_special(self._end_header, -1, is_sampled=False, is_content=False)
-            emit_text("\n\n", -1, is_sampled=False, is_content=False)
+            out.special(self._start_header)
+            out.text("assistant")
+            out.special(self._end_header)
+            out.text("\n\n")
 
-        return RenderedTokens(
-            token_ids=tokens,
-            message_indices=indices,
-            sampled_mask=sampled,
-            is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-            message_roles=[m.get("role") or "" for m in messages],
-            message_tool_names=extract_message_tool_names(messages),
-        )
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
-            messages,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
-        ).token_ids
+        return out.rendered(messages)
 
     def parse_response(
         self,
@@ -461,75 +374,37 @@ class Llama3Renderer:
         if previous_ids is None:
             return None
 
-        ext: list[int] = []
-        ext_indices: list[int] = []
-        ext_content: list[bool] = []
-
-        # Every token the bridge emits is template scaffolding for the next
-        # prompt — none of it is model-sampled — so ``sampled_mask`` is
-        # uniformly ``False`` (applied over the whole sequence at return).
-        # ``is_content`` follows the same rules as :meth:`render` so a
-        # consumer can walk the trajectory and read each step's body mask.
-        def emit_special(token_id: int, msg_idx: int = -1) -> None:
-            ext.append(token_id)
-            ext_indices.append(msg_idx)
-            ext_content.append(False)
-
-        def emit_text(text: str, msg_idx: int = -1) -> None:
-            ids = self._encode(text)
-            ext.extend(ids)
-            ext_indices.extend([msg_idx] * len(ids))
-            ext_content.extend([False] * len(ids))
-
-        def emit_text_segments(
-            segments: list[tuple[str, bool]], msg_idx: int = -1
-        ) -> None:
-            for tok_id, is_content in attribute_text_segments(
-                self._tokenizer, segments
-            ):
-                ext.append(tok_id)
-                ext_indices.append(msg_idx)
-                ext_content.append(is_content)
+        out = TokenStream(self._tokenizer, previous_ids)
 
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
             if role in ("system", "user"):
                 content = self._content_str(msg.get("content")).strip()
-                emit_special(self._start_header, i)
-                emit_text(role, i)
-                emit_special(self._end_header, i)
+                out.special(self._start_header, i)
+                out.text(role, i)
+                out.special(self._end_header, i)
                 segs: list[tuple[str, bool]] = [("\n\n", False)]
                 if content:
                     segs.append((content, True))
-                emit_text_segments(segs, i)
-                emit_special(self._eot, i)
+                out.segments(segs, i)
+                out.special(self._eot, i)
             elif role in ("tool", "ipython"):
                 tool_body = self._tool_response_str(msg.get("content"))
-                emit_special(self._start_header, i)
-                emit_text("ipython", i)
-                emit_special(self._end_header, i)
+                out.special(self._start_header, i)
+                out.text("ipython", i)
+                out.special(self._end_header, i)
                 tool_segs: list[tuple[str, bool]] = [("\n\n", False)]
                 if tool_body:
                     tool_segs.append((tool_body, True))
-                emit_text_segments(tool_segs, i)
-                emit_special(self._eot, i)
+                out.segments(tool_segs, i)
+                out.special(self._eot, i)
             else:
                 return None
 
         # Generation prompt — matches the gen-prompt branch of ``render()``.
-        emit_special(self._start_header, -1)
-        emit_text("assistant", -1)
-        emit_special(self._end_header, -1)
-        emit_text("\n\n", -1)
+        out.special(self._start_header)
+        out.text("assistant")
+        out.special(self._end_header)
+        out.text("\n\n")
 
-        total_len = len(previous_ids) + len(ext)
-        return RenderedTokens(
-            token_ids=previous_ids + ext,
-            message_indices=[-1] * len(previous_ids) + ext_indices,
-            sampled_mask=[False] * total_len,
-            is_content=_content_mask_or_empty(
-                self._tokenizer, [False] * len(previous_ids) + ext_content
-            ),
-            message_roles=[m.get("role") or "" for m in new_messages],
-            message_tool_names=extract_message_tool_names(new_messages),
-        )
+        return out.rendered(new_messages)

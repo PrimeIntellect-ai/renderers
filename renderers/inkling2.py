@@ -40,6 +40,7 @@ from renderers.base import (
 from renderers.configs import INKLING2_EFFORT_MAP, Inkling2RendererConfig
 from renderers.inkling import _classify_part, _format_effort_number
 from renderers.parsing import _strip_stop_tokens
+from renderers.stream import TokenRenderer
 
 
 @dataclass
@@ -75,7 +76,7 @@ class _Stream:
         )
 
 
-class Inkling2Renderer:
+class Inkling2Renderer(TokenRenderer):
     """Deterministic message → token renderer for Inkling 2 (text only)."""
 
     @property
@@ -167,17 +168,6 @@ class Inkling2Renderer:
         if effort_pending:
             self._add_effort(stream)
         return stream.rendered(self._tokenizer, messages)
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
-            messages, tools=tools, add_generation_prompt=add_generation_prompt
-        ).token_ids
 
     def _header(self, role: str, name: str = "") -> list[int]:
         if role not in self._roles:

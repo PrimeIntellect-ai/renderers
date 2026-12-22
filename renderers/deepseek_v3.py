@@ -25,14 +25,11 @@ from typing import Any
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
-    attribute_message_segments,
     Message,
     ParsedResponse,
     RenderedTokens,
     ToolSpec,
     Tokenizer,
-    _content_mask_or_empty,
-    extract_message_tool_names,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -40,6 +37,7 @@ from renderers.base import (
 )
 from renderers.configs import DeepSeekV3RendererConfig
 from renderers.parsing import parse_deepseek_v3
+from renderers.stream import TokenRenderer, TokenStream
 
 # Fullwidth vertical bar used in DeepSeek special token names.
 _SEP = "\uff5c"  # ｜  (U+FF5C)
@@ -52,7 +50,7 @@ def _ds_token(name: str) -> str:
     return f"<{_SEP}{name}{_SEP}>"
 
 
-class DeepSeekV3Renderer:
+class DeepSeekV3Renderer(TokenRenderer):
     """Deterministic message → token renderer for DeepSeek-V3 models.
 
     DeepSeek-V3 is non-reasoning: its chat template has no ``<think>``
@@ -127,11 +125,6 @@ class DeepSeekV3Renderer:
         assert len(ids) == 1, f"Expected single token for {token_str!r}, got {ids}"
         return ids[0]
 
-    def _encode(self, text: str) -> list[int]:
-        if not text:
-            return []
-        return self._tokenizer.encode(text, add_special_tokens=False)
-
     @staticmethod
     def _text(content: Any) -> str:
         """Text of a message body; a content list is joined from its parts."""
@@ -145,16 +138,14 @@ class DeepSeekV3Renderer:
             range(len(messages)), key=lambda i: messages[i].get("role") != "system"
         )
 
-    def _emit_generation_prompt(
-        self, last_role: str | None, emit_special, emit_text
-    ) -> None:
+    def _emit_generation_prompt(self, out: TokenStream, last_role: str | None) -> None:
         # Tool output flows directly into the answer. R1's <think> prefill
         # belongs to the assistant opener, not to this continuation.
         if last_role == "tool" or (last_role == "user" and self._USER_OPENS_ASSISTANT):
             return
-        emit_special(self._assistant_token, -1, is_sampled=False, is_content=False)
+        out.special(self._assistant_token)
         if self._GEN_THINK_PREFILL:
-            emit_text(self._GEN_THINK_PREFILL, -1, is_sampled=False, is_content=False)
+            out.text(self._GEN_THINK_PREFILL)
 
     # ------------------------------------------------------------------
     # Public API
@@ -170,39 +161,10 @@ class DeepSeekV3Renderer:
         if not messages:
             raise ValueError("No messages provided.")
 
-        tokens: list[int] = []
-        indices: list[int] = []
-        sampled: list[bool] = []
-        content_mask: list[bool] = []
-
-        def emit_ids(
-            ids: list[int], msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            tokens.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
-
-        def emit_special(
-            token_id: int, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            tokens.append(token_id)
-            indices.append(msg_idx)
-            sampled.append(is_sampled)
-            content_mask.append(is_content)
-
-        def emit_text(
-            text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            emit_ids(
-                self._encode(text),
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=is_content,
-            )
+        out = TokenStream(self._tokenizer)
 
         # ── 1. BOS token ─────────────────────────────────────────────
-        emit_special(self._bos, -1, is_sampled=False, is_content=False)
+        out.special(self._bos)
 
         # ── 2. System messages ───────────────────────────────────────
         # The template joins all of them, wherever they are, in front of the
@@ -213,10 +175,7 @@ class DeepSeekV3Renderer:
             if segments:
                 segments.append(("\n\n", False, i))
             segments.append((self._text(messages[i].get("content")), True, i))
-        for token_id, is_content, i in attribute_message_segments(
-            self._tokenizer, segments
-        ):
-            emit_special(token_id, i, is_sampled=False, is_content=is_content)
+        out.message_segments(segments)
 
         # ── 3. Render the other messages ──────────────────────────────
         turns = [i for i, m in enumerate(messages) if m["role"] != "system"]
@@ -228,64 +187,38 @@ class DeepSeekV3Renderer:
             next_role = roles[pos + 1] if pos + 1 < len(turns) else None
 
             if role == "user":
-                emit_special(self._user_token, i, is_sampled=False, is_content=False)
-                emit_text(
-                    self._text(msg.get("content")), i, is_sampled=False, is_content=True
-                )
+                out.special(self._user_token, i)
+                out.text(self._text(msg.get("content")), i, is_content=True)
                 if self._USER_OPENS_ASSISTANT:
                     # The marker belongs to the turn it opens.
-                    emit_special(
+                    out.special(
                         self._assistant_token,
                         turns[pos + 1] if next_role == "assistant" else -1,
-                        is_sampled=False,
-                        is_content=False,
                     )
 
             elif role == "assistant":
                 self._render_assistant(
+                    out,
                     msg,
                     i,
                     prev_role == "tool",
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                 )
 
             elif role == "tool":
                 self._render_tool(
+                    out,
                     msg,
                     i,
                     prev_role == "tool",
                     next_role == "tool",
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                 )
 
         # ── 4. Generation prompt ──────────────────────────────────────
         if add_generation_prompt:
             last_role = roles[-1] if roles else None
-            self._emit_generation_prompt(last_role, emit_special, emit_text)
+            self._emit_generation_prompt(out, last_role)
 
-        return RenderedTokens(
-            token_ids=tokens,
-            message_indices=indices,
-            sampled_mask=sampled,
-            is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-            message_roles=[m.get("role") or "" for m in messages],
-            message_tool_names=extract_message_tool_names(messages),
-        )
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
-            messages,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
-        ).token_ids
+        return out.rendered(messages)
 
     def parse_response(
         self,
@@ -360,51 +293,17 @@ class DeepSeekV3Renderer:
         if previous_ids is None:
             return None
 
-        ext: list[int] = []
-        ext_indices: list[int] = []
-        ext_sampled: list[bool] = []
-        ext_content: list[bool] = []
-
-        # Bridge populates ``message_indices`` (relative to ``new_messages``)
-        # and ``sampled_mask`` (uniformly ``False`` — every token the
-        # bridge emits is template scaffolding for the next prompt, not
-        # something the model sampled). ``is_content`` follows the same
-        # rules as in :meth:`render` so consumers can walk the trajectory
-        # and read each step's own body mask.
-        def emit_special(
-            token_id: int,
-            msg_idx: int = -1,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            ext.append(token_id)
-            ext_indices.append(msg_idx)
-            ext_sampled.append(is_sampled)
-            ext_content.append(is_content)
-
-        def emit_text(
-            text: str,
-            msg_idx: int = -1,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            ids = self._encode(text)
-            ext.extend(ids)
-            ext_indices.extend([msg_idx] * len(ids))
-            ext_sampled.extend([is_sampled] * len(ids))
-            ext_content.extend([is_content] * len(ids))
+        out = TokenStream(self._tokenizer, previous_ids)
 
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
             content = self._text(msg.get("content"))
 
             if role == "user":
-                emit_special(self._user_token, i)
-                emit_text(content, i, is_content=True)
+                out.special(self._user_token, i)
+                out.text(content, i, is_content=True)
                 if self._USER_OPENS_ASSISTANT:
-                    emit_special(self._assistant_token, -1)
+                    out.special(self._assistant_token)
             elif role == "tool":
                 prev_is_tool = i > 0 and new_messages[i - 1].get("role") == "tool"
                 next_is_tool = (
@@ -412,32 +311,22 @@ class DeepSeekV3Renderer:
                     and new_messages[i + 1].get("role") == "tool"
                 )
                 if not prev_is_tool:
-                    emit_special(self._tool_outputs_begin, i)
+                    out.special(self._tool_outputs_begin, i)
                 else:
-                    emit_text(self._OUTPUT_SEPARATOR, i)
-                emit_special(self._tool_output_begin, i)
-                emit_text(content, i, is_content=True)
-                emit_special(self._tool_output_end, i)
+                    out.text(self._OUTPUT_SEPARATOR, i)
+                out.special(self._tool_output_begin, i)
+                out.text(content, i, is_content=True)
+                out.special(self._tool_output_end, i)
                 if not next_is_tool:
-                    emit_special(self._tool_outputs_end, i)
+                    out.special(self._tool_outputs_end, i)
             else:
                 # An assistant message, or a system message, which the template
                 # would move to the front of the conversation.
                 return None
 
-        self._emit_generation_prompt(new_messages[-1]["role"], emit_special, emit_text)
+        self._emit_generation_prompt(out, new_messages[-1]["role"])
 
-        total_len = len(previous_ids) + len(ext)
-        return RenderedTokens(
-            token_ids=previous_ids + ext,
-            message_indices=[-1] * len(previous_ids) + ext_indices,
-            sampled_mask=[False] * total_len,
-            is_content=_content_mask_or_empty(
-                self._tokenizer, [False] * len(previous_ids) + ext_content
-            ),
-            message_roles=[m.get("role") or "" for m in new_messages],
-            message_tool_names=extract_message_tool_names(new_messages),
-        )
+        return out.rendered(new_messages)
 
     # ------------------------------------------------------------------
     # Assistant rendering
@@ -462,12 +351,10 @@ class DeepSeekV3Renderer:
 
     def _render_assistant(
         self,
+        out: TokenStream,
         msg: Message,
         msg_idx: int,
         prev_is_tool: bool,
-        *,
-        emit_special,
-        emit_text,
     ) -> None:
         content = self._prepare_assistant_content(msg, after_tool=prev_is_tool)
         tool_calls = msg.get("tool_calls") or []
@@ -481,23 +368,21 @@ class DeepSeekV3Renderer:
         # flows directly out of ``<｜tool▁outputs▁end｜>``). On assistant
         # the invariant ``is_content == sampled_mask`` holds.
         if not prev_is_tool and not self._USER_OPENS_ASSISTANT:
-            emit_special(
-                self._assistant_token, msg_idx, is_sampled=False, is_content=False
-            )
+            out.special(self._assistant_token, msg_idx)
 
         if not tool_calls:
-            emit_text(content, msg_idx, is_sampled=True, is_content=True)
+            out.text(content, msg_idx, is_sampled=True, is_content=True)
         else:
             # Emit any pre-tool-call content first.
-            emit_text(content, msg_idx, is_sampled=True, is_content=True)
+            out.text(content, msg_idx, is_sampled=True, is_content=True)
 
             # Tool call section.
-            emit_special(
+            out.special(
                 self._tool_calls_begin, msg_idx, is_sampled=True, is_content=True
             )
             for tc_idx, tc in enumerate(tool_calls):
                 if tc_idx > 0:
-                    emit_text("\n", msg_idx, is_sampled=True, is_content=True)
+                    out.text("\n", msg_idx, is_sampled=True, is_content=True)
                 func = tc.get("function") or tc
                 name = func.get("name", "")
                 arguments = func.get("arguments", {})
@@ -508,28 +393,26 @@ class DeepSeekV3Renderer:
                 )
                 # Format: <｜tool▁call▁begin｜>function<｜tool▁sep｜>{name}\n```json\n{args}\n```<｜tool▁call▁end｜>
                 # tool_sep is a special token; type ("function") and name+args are plain text.
-                emit_special(
+                out.special(
                     self._tool_call_begin, msg_idx, is_sampled=True, is_content=True
                 )
-                emit_text("function", msg_idx, is_sampled=True, is_content=True)
-                emit_special(self._tool_sep, msg_idx, is_sampled=True, is_content=True)
-                emit_text(
+                out.text("function", msg_idx, is_sampled=True, is_content=True)
+                out.special(self._tool_sep, msg_idx, is_sampled=True, is_content=True)
+                out.text(
                     f"{name}\n```json\n{args_str}\n```",
                     msg_idx,
                     is_sampled=True,
                     is_content=True,
                 )
-                emit_special(
+                out.special(
                     self._tool_call_end, msg_idx, is_sampled=True, is_content=True
                 )
-            emit_special(
-                self._tool_calls_end, msg_idx, is_sampled=True, is_content=True
-            )
+            out.special(self._tool_calls_end, msg_idx, is_sampled=True, is_content=True)
 
         # ``<｜end▁of▁sentence｜>`` is the model's stop signal — it
         # samples this to end its turn, so it is part of the sampled
         # stream.
-        emit_special(self._eos, msg_idx, is_sampled=True, is_content=True)
+        out.special(self._eos, msg_idx, is_sampled=True, is_content=True)
 
     # ------------------------------------------------------------------
     # Tool (tool-response) rendering
@@ -537,13 +420,11 @@ class DeepSeekV3Renderer:
 
     def _render_tool(
         self,
+        out: TokenStream,
         msg: Message,
         msg_idx: int,
         prev_is_tool: bool,
         next_is_tool: bool,
-        *,
-        emit_special,
-        emit_text,
     ) -> None:
         # Tool messages are conversation history injected by the runtime
         # between assistant turns — the model never samples any of these
@@ -551,26 +432,13 @@ class DeepSeekV3Renderer:
         # body bytes get ``is_content=True``; the surrounding section
         # specials are scaffold.
         if not prev_is_tool:
-            emit_special(
-                self._tool_outputs_begin, msg_idx, is_sampled=False, is_content=False
-            )
+            out.special(self._tool_outputs_begin, msg_idx)
         else:
-            emit_text(
-                self._OUTPUT_SEPARATOR, msg_idx, is_sampled=False, is_content=False
-            )
+            out.text(self._OUTPUT_SEPARATOR, msg_idx)
 
-        emit_special(
-            self._tool_output_begin, msg_idx, is_sampled=False, is_content=False
-        )
-        emit_text(
-            self._text(msg.get("content")),
-            msg_idx,
-            is_sampled=False,
-            is_content=True,
-        )
-        emit_special(self._tool_output_end, msg_idx, is_sampled=False, is_content=False)
+        out.special(self._tool_output_begin, msg_idx)
+        out.text(self._text(msg.get("content")), msg_idx, is_content=True)
+        out.special(self._tool_output_end, msg_idx)
 
         if not next_is_tool:
-            emit_special(
-                self._tool_outputs_end, msg_idx, is_sampled=False, is_content=False
-            )
+            out.special(self._tool_outputs_end, msg_idx)

@@ -43,6 +43,7 @@ from renderers.configs import DeepSeekV4RendererConfig
 from renderers.parsing import parse_deepseek_v4
 from renderers.reasoning import prompt_ends_in_reasoning
 from renderers.tagged import DEEPSEEK_V4_GRAMMAR
+from renderers.stream import TokenRenderer
 
 _BOS = "<｜begin▁of▁sentence｜>"
 _EOS = "<｜end▁of▁sentence｜>"
@@ -309,7 +310,7 @@ def _tool_result_order(
     return [next(ordered) if i in results else i for i in range(len(messages))]
 
 
-class DeepSeekV4Renderer:
+class DeepSeekV4Renderer(TokenRenderer):
     """Renderer for ``deepseek-ai/DeepSeek-V4-Flash-0731``."""
 
     # ``bridge_to_next_turn`` takes ``previous_tool_call_ids``; callers that hold
@@ -823,19 +824,6 @@ class DeepSeekV4Renderer:
             message_roles=[message.get("role") or "" for message in messages],
             message_tool_names=extract_message_tool_names(messages),
         )
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
-            messages,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
-        ).token_ids
 
     def parse_response(
         self,

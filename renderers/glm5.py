@@ -92,6 +92,8 @@ class GLM5Renderer:
     # instead of just emitting ``</think>`` as a separator. Subclassed in
     # GLM51Renderer; GLM-5 proper keeps this off.
     empty_think_on_last_assistant: bool = False
+    # Whether the template strips the reasoning.
+    trim_reasoning: bool = True
 
     # GLM-5.1 uses the same template surface and binds the same kwargs.
     # Subclassed in ``GLM51Renderer`` so the registry can dispatch on the
@@ -613,13 +615,12 @@ class GLM5Renderer:
         if isinstance(given := message_reasoning(msg), str):
             reasoning_content = given
         elif "</think>" in content:
-            before, after = content.split("</think>", 1)
-            if "<think>" in before:
-                reasoning_content = before.split("<think>")[-1].lstrip("\n")
-            else:
-                reasoning_content = before.lstrip("\n")
-            reasoning_content = reasoning_content.rstrip("\n")
-            content = after.lstrip("\n")
+            before, *_, after = content.split("</think>")
+            reasoning_content = before.split("<think>")[-1]
+            content = after
+            if self.trim_reasoning:
+                reasoning_content = reasoning_content.strip("\n")
+                content = content.lstrip("\n")
 
         # ``<|assistant|>`` is template-injected: the chat template emits
         # it as the generation prompt at inference, and the model never
@@ -648,9 +649,9 @@ class GLM5Renderer:
             # template-injected scaffolding. The reasoning text and the
             # closing ``</think>`` are what the model actually samples.
             emit_special(self._think, msg_idx, is_sampled=False, is_content=False)
-            emit_text(
-                reasoning_content.strip(), msg_idx, is_sampled=True, is_content=True
-            )
+            if self.trim_reasoning:
+                reasoning_content = reasoning_content.strip()
+            emit_text(reasoning_content, msg_idx, is_sampled=True, is_content=True)
             emit_special(self._think_end, msg_idx, is_sampled=True, is_content=True)
         elif (
             self.empty_think_on_last_assistant
@@ -772,7 +773,7 @@ class GLM5Renderer:
 class GLM51Renderer(GLM5Renderer):
     """Deterministic message → token renderer for GLM-5.1 models.
 
-    Diverges from GLM-5 in two places:
+    Diverges from GLM-5 in three places:
 
     - The most-recent assistant turn is wrapped with an empty
       ``<think></think>`` block even when no ``reasoning_content`` is
@@ -781,9 +782,11 @@ class GLM51Renderer(GLM5Renderer):
       passes the OpenAI ``{"type":"function","function":{…}}`` envelope,
       only the inner ``function`` payload is rendered (minus
       ``defer_loading`` / ``strict`` internal keys).
+    - Whitespace around the reasoning is kept.
     """
 
     empty_think_on_last_assistant = True
+    trim_reasoning = False
     _config_cls = GLM51RendererConfig
 
     @staticmethod
@@ -1006,9 +1009,8 @@ class GLM53Renderer(GLM5Renderer):
             reasoning_content = given
             has_reasoning = True
         elif "</think>" in content:
-            before, after = content.split("</think>", 1)
-            reasoning_content = before.split("<think>")[-1].strip()
-            content = after.strip()
+            before, *_, content = content.split("</think>")
+            reasoning_content = before.split("<think>")[-1]
             has_reasoning = True
 
         emit_special(self._assistant, msg_idx, is_sampled=False, is_content=False)
@@ -1031,7 +1033,12 @@ class GLM53Renderer(GLM5Renderer):
             func = tc.get("function") or tc
             arguments = func.get("arguments", {})
             if isinstance(arguments, str):
-                arguments = json.loads(arguments)
+                try:
+                    arguments = json.loads(arguments)
+                except json.JSONDecodeError:
+                    arguments = {}
+            if not isinstance(arguments, dict):
+                arguments = {}
             emit_special(self._tool_call_tok, msg_idx, is_sampled=True, is_content=True)
             emit_text(func.get("name", ""), msg_idx, is_sampled=True, is_content=True)
             for arg_name, arg_value in arguments.items():

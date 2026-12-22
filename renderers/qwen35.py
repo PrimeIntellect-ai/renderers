@@ -931,14 +931,6 @@ class Qwen35Renderer:
                     emit_text_segments(user_segments, i)
                     emit_special(self._im_end, i)
                     emit_text("\n", i)
-            elif role == "system":
-                emit_special(self._im_start, i)
-                sys_segments: list[tuple[str, bool]] = [("system\n", False)]
-                if content:
-                    sys_segments.append((content, True))
-                emit_text_segments(sys_segments, i)
-                emit_special(self._im_end, i)
-                emit_text("\n", i)
             elif role == "tool":
                 self._render_tool(
                     new_messages,

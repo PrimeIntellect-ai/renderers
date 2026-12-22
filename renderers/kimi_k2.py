@@ -19,6 +19,7 @@ import json
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
+    attribute_text_segments,
     Message,
     ParsedResponse,
     RenderedTokens,
@@ -246,7 +247,9 @@ class KimiK2Renderer:
 
             if role == "system":
                 emit_special(self._im_system, oi, is_sampled=False, is_content=False)
-                emit_text("system", oi, is_sampled=False, is_content=False)
+                emit_text(
+                    msg.get("name") or "system", oi, is_sampled=False, is_content=False
+                )
                 emit_special(self._im_middle, oi, is_sampled=False, is_content=False)
                 emit_text(content, oi, is_sampled=False, is_content=body_is_content)
                 emit_special(self._im_end, oi, is_sampled=False, is_content=False)
@@ -267,7 +270,9 @@ class KimiK2Renderer:
 
             elif role == "user":
                 emit_special(self._im_user, oi, is_sampled=False, is_content=False)
-                emit_text("user", oi, is_sampled=False, is_content=False)
+                emit_text(
+                    msg.get("name") or "user", oi, is_sampled=False, is_content=False
+                )
                 emit_special(self._im_middle, oi, is_sampled=False, is_content=False)
                 emit_text(content, oi, is_sampled=False, is_content=body_is_content)
                 emit_special(self._im_end, oi, is_sampled=False, is_content=False)
@@ -466,13 +471,13 @@ class KimiK2Renderer:
 
             if role == "user":
                 emit_special(self._im_user, i)
-                emit_text("user", i)
+                emit_text(msg.get("name") or "user", i)
                 emit_special(self._im_middle, i)
                 emit_text(content, i, is_content=True)
                 emit_special(self._im_end, i)
             elif role == "system":
                 emit_special(self._im_system, i)
-                emit_text("system", i)
+                emit_text(msg.get("name") or "system", i)
                 emit_special(self._im_middle, i)
                 emit_text(content, i, is_content=True)
                 emit_special(self._im_end, i)
@@ -522,7 +527,9 @@ class KimiK2Renderer:
         # is also False here — the role tag isn't part of any message's
         # body, on any role.
         emit_special(self._im_assistant, msg_idx, is_sampled=False, is_content=False)
-        emit_text("assistant", msg_idx, is_sampled=False, is_content=False)
+        emit_text(
+            msg.get("name") or "assistant", msg_idx, is_sampled=False, is_content=False
+        )
         emit_special(self._im_middle, msg_idx, is_sampled=False, is_content=False)
 
         # Kimi K2's Jinja template has no reasoning-content support: the
@@ -607,21 +614,17 @@ class KimiK2Renderer:
         # is scaffold so the SFT mask for tool body never trains the
         # model to emit them.
         #
-        # We keep the original kimi_k2 emit boundaries — the header and
-        # the content are encoded separately, which preserves the
-        # template's byte-identity since the original code also emitted
-        # them as separate ``encode`` calls.
+        # Header and body are one encode pass, as in the template: a body that
+        # starts with a newline merges with the header's.
         name = msg.get("name") or "tool"
         tool_call_id = msg.get("tool_call_id") or ""
 
         emit_special(self._im_system, msg_idx, is_sampled=False, is_content=False)
         emit_text(name, msg_idx, is_sampled=False, is_content=False)
         emit_special(self._im_middle, msg_idx, is_sampled=False, is_content=False)
-        emit_text(
-            f"## Return of {tool_call_id}\n",
-            msg_idx,
-            is_sampled=False,
-            is_content=False,
-        )
-        emit_text(content, msg_idx, is_sampled=False, is_content=True)
+        for token_id, is_content in attribute_text_segments(
+            self._tokenizer,
+            [(f"## Return of {tool_call_id}\n", False), (content, True)],
+        ):
+            emit_special(token_id, msg_idx, is_sampled=False, is_content=is_content)
         emit_special(self._im_end, msg_idx, is_sampled=False, is_content=False)

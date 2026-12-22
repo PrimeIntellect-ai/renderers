@@ -60,7 +60,7 @@ from renderers.base import (
     ToolSpec,
     Tokenizer,
     _content_mask_or_empty,
-    _infer_offsets_from_decode,
+    attribute_message_segments,
     attribute_text_segments,
     extract_message_tool_names,
     message_reasoning,
@@ -266,16 +266,18 @@ class LagunaXS2Renderer:
                 # before the system body. Bundle those into one emit so BPE
                 # merges ``\n\n`` into its single-token form (rather than
                 # two ``\n`` atoms).
-                emit_text("<system>\n\n", -1, is_sampled=False, is_content=False)
+                # The same goes for newlines at the start of the body.
+                #
                 # If the caller provided system content, it's body bytes;
                 # otherwise this is the default system prompt (scaffold).
-                sys_is_content = caller_has_system
-                emit_text(
-                    system_content.rstrip(),
-                    system_msg_idx,
-                    is_sampled=False,
-                    is_content=sys_is_content,
-                )
+                for token_id, is_body, owner in attribute_message_segments(
+                    self._tokenizer,
+                    [
+                        ("<system>\n\n", False, -1),
+                        (system_content.rstrip(), caller_has_system, system_msg_idx),
+                    ],
+                ):
+                    emit_special(token_id, owner, is_sampled=False, is_content=is_body)
             if tools:
                 tool_text = _TOOLS_HEADER
                 for tool in tools:
@@ -621,7 +623,7 @@ class LagunaXS2Renderer:
     def _assistant_reasoning_and_content(
         self, msg: Message, content: str
     ) -> tuple[str, str]:
-        """Return the reasoning/body pair used by the XS.2 template."""
+        """Return the reasoning and the body as the templates split them."""
         reasoning_content = ""
         if isinstance(given := _message_reasoning(msg), str):
             reasoning_content = given
@@ -632,6 +634,11 @@ class LagunaXS2Renderer:
             part_thinking = self._thinking_text(msg.get("content"))
             if part_thinking:
                 reasoning_content = part_thinking
+        if "</think>" in content:
+            before, *_, content = content.split("</think>")
+            if not reasoning_content:
+                reasoning_content = before.split("<think>")[-1].strip("\n")
+            content = content.lstrip("\n")
         return reasoning_content, content
 
     def _render_assistant_raw(
@@ -701,23 +708,6 @@ class LagunaM1Renderer(LagunaXS2Renderer):
     ):
         super().__init__(tokenizer, config or LagunaM1RendererConfig())
         self._default_system_message = ""
-
-    def _assistant_reasoning_and_content(
-        self, msg: Message, content: str
-    ) -> tuple[str, str]:
-        # An inline </think> block is removed from content and becomes the
-        # fallback reasoning source.
-        reasoning_content = ""
-        if isinstance(given := _message_reasoning(msg), str):
-            reasoning_content = given
-
-        if "</think>" in content:
-            if not reasoning_content:
-                before_close = content.split("</think>", 1)[0].rstrip("\n")
-                reasoning_content = before_close.split("<think>")[-1].lstrip("\n")
-            content = content.rsplit("</think>", 1)[-1].lstrip("\n")
-
-        return reasoning_content, content
 
 
 class LagunaXS21Renderer(LagunaXS2Renderer):
@@ -806,71 +796,24 @@ class LagunaXS21Renderer(LagunaXS2Renderer):
         if has_sys_content or tools or self.config.enable_thinking:
             # The whole header is one plain-text run — ``<system>`` glues
             # straight onto the body with no newline — so it must be
-            # tokenized in a single BPE pass. In the header, content bytes
-            # exist exactly when the caller supplied the system message
-            # (the default prompt is scaffold), so the is_content bit also
-            # selects the message index: body → 0, everything else → -1.
-            header_segs: list[tuple[str, bool]] = [("<system>", False)]
+            # tokenized in a single BPE pass.
+            header: list[tuple[str, bool, int]] = [("<system>", False, -1)]
             if has_sys_content:
-                header_segs.append((system_content.rstrip(), caller_has_system))
+                owner = 0 if caller_has_system else -1
+                header.append((system_content.rstrip(), caller_has_system, owner))
                 if tools:
-                    header_segs.append(("\n\n", False))
+                    header.append(("\n\n", False, -1))
             if tools:
                 tool_text = _TOOLS_HEADER_XS21
                 for tool in tools:
                     tool_text += json.dumps(tool, ensure_ascii=False) + "\n"
                 tool_text += "</available_tools>"
-                header_segs.append((tool_text, False))
-            header_segs.append(("</system>\n", False))
-            attributed = attribute_text_segments(
-                self._tokenizer, header_segs, overlap_is_content=True
-            )
-            fallback_indices: list[int] | None = None
-            if not attributed.has_content_attribution:
-                full_header = "".join(text for text, _ in header_segs)
-                offsets = _infer_offsets_from_decode(
-                    self._tokenizer,
-                    [token_id for token_id, _ in attributed],
-                    full_header,
-                )
-                if offsets is None:
-                    fallback_index = 0 if caller_has_system and has_sys_content else -1
-                    fallback_indices = [fallback_index] * len(attributed)
-                else:
-                    content_spans: list[tuple[int, int]] = []
-                    position = 0
-                    for text, is_content in header_segs:
-                        end = position + len(text)
-                        if is_content:
-                            content_spans.append((position, end))
-                        position = end
-                    fallback_indices = [
-                        0
-                        if (
-                            any(
-                                span_start < end and start < span_end
-                                for span_start, span_end in content_spans
-                            )
-                            if end > start
-                            else any(
-                                span_start <= start < span_end
-                                for span_start, span_end in content_spans
-                            )
-                        )
-                        else -1
-                        for start, end in offsets
-                    ]
-            for position, (tok_id, is_content) in enumerate(attributed):
-                if fallback_indices is not None:
-                    message_index = fallback_indices[position]
-                else:
-                    message_index = 0 if is_content else -1
-                emit_special(
-                    tok_id,
-                    message_index,
-                    is_sampled=False,
-                    is_content=is_content,
-                )
+                header.append((tool_text, False, -1))
+            header.append(("</system>\n", False, -1))
+            for token_id, is_body, owner in attribute_message_segments(
+                self._tokenizer, header, overlap_is_content=True
+            ):
+                emit_special(token_id, owner, is_sampled=False, is_content=is_body)
 
         # ── Per-message loop ──────────────────────────────────────────
         for i, msg in enumerate(messages):

@@ -491,7 +491,18 @@ class Nemotron3Renderer:
                 )
 
             else:
-                raise ValueError(f"Unexpected message role: {role}")
+                emit_special(
+                    self._im_start, msg_orig_idx, is_sampled=False, is_content=False
+                )
+                emit_text_segments(
+                    [(f"{role}\n", False), (content, True)],
+                    msg_orig_idx,
+                    is_sampled=False,
+                )
+                emit_special(
+                    self._im_end, msg_orig_idx, is_sampled=False, is_content=False
+                )
+                emit_text("\n", msg_orig_idx, is_sampled=False, is_content=False)
 
         # ── 3. Generation prompt ────────────────────────────────────
         if add_generation_prompt:

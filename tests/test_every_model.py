@@ -290,7 +290,13 @@ def test_a_thinking_part_is_reasoning(renderer):
     message = {"role": "assistant", "content": [thinking, text]}
     expected = {"role": "assistant", "content": [text], "reasoning_content": "Hm."}
     if renderer.writes_thinking_as_text:
-        expected = {"role": "assistant", "content": "<think>Hm.</think>Answer"}
+        message["content"] += [{"type": "thinking"}, text, thinking]
+        texts = (
+            "<think>Hm.</think>Answer",
+            "<think></think>Answer",
+            "<think>Hm.</think>",
+        )
+        expected["content"] = [{"type": "text", "text": text} for text in texts]
     question = user("Question?")
     assert renderer.render([question, message]) == renderer.render([question, expected])
     with pytest.raises(ValueError, match="Unexpected content part"):

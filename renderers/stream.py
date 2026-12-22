@@ -321,11 +321,7 @@ class TokenRenderer:
     def _set_parts(self, message: Message, content: list[Any]) -> None:
         role = message.get("role")
         parts, thinking = self._read_parts(role, content)
-        if thinking and self.writes_thinking_as_text:
-            text = parts.pop(0)["text"] if parts else ""
-            text = f"<think>{thinking}</think>{text}"
-            parts.insert(0, {"type": "text", "text": text})
-        elif thinking and message_reasoning(message) is None:
+        if thinking and message_reasoning(message) is None:
             message["reasoning_content"] = thinking
         texts = [part["text"] for part in parts if part.get("type") == "text"]
         if self.content_format == "string":
@@ -341,6 +337,7 @@ class TokenRenderer:
         """The text parts and media of a message, and its reasoning."""
         parts: list[Any] = []
         thinking = ""
+        before = ""  # think tags that go before the next text
         for part in content:
             if isinstance(part, str):
                 part = {"type": "text", "text": part}
@@ -355,12 +352,18 @@ class TokenRenderer:
                     )
                 parts.append(part)
             elif kind == "thinking" and role == "assistant":
-                thinking += part.get("thinking") or ""
+                if self.writes_thinking_as_text:
+                    before += f"<think>{part.get('thinking') or ''}</think>"
+                else:
+                    thinking += part.get("thinking") or ""
             elif (key := _TEXT_KEYS.get(kind)) in part:
                 if part[key] is not None:
-                    parts.append({"type": "text", "text": part[key]})
+                    parts.append({"type": "text", "text": before + part[key]})
+                    before = ""
             else:
                 raise ValueError(f"Unexpected content part: {part!r}")
+        if before:
+            parts.append({"type": "text", "text": before})
         return parts, thinking
 
     def _render_messages(

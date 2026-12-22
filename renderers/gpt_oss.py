@@ -64,6 +64,8 @@ from renderers.configs import GptOssRendererConfig
 from renderers.parsing import harmony_blocks, parse_gpt_oss
 from renderers.stream import TokenRenderer, TokenStream
 
+_INSTRUCTIONS = "# Instructions\n\n"
+
 
 def _reasoning_effort(effort: str | None) -> ReasoningEffort:
     if effort is None:
@@ -222,11 +224,13 @@ class GptOssRenderer(TokenRenderer):
         start = len(out.token_ids)
         out.ids(ids, index)
         if instructions:
-            # What an empty message doesn't have is the caller's text.
+            # The caller's text is between our heading and what a message without
+            # instructions has too.
+            message = len(ids) - ids[::-1].index(self._message)
+            before = message + len(self._encode(_INSTRUCTIONS))
             empty = self._preamble_ids("", tools, developer=True)
-            before = len(os.path.commonprefix([ids, empty]))
             after = len(
-                os.path.commonprefix([ids[before:][::-1], empty[before:][::-1]])
+                os.path.commonprefix([ids[before:][::-1], empty[message:][::-1]])
             )
             for k in range(start + before, start + len(ids) - after):
                 out.is_content[k] = True
@@ -283,9 +287,7 @@ class GptOssRenderer(TokenRenderer):
             self._add_block(out, "user", text, index)
         elif role in ("system", "developer"):
             if text or isinstance(msg.get("content"), str):
-                self._add_block(
-                    out, "developer", text, index, heading="# Instructions\n\n"
-                )
+                self._add_block(out, "developer", text, index, heading=_INSTRUCTIONS)
         elif role == "tool":
             author = _function_name(tool_name or "unknown")
             header = f"{author} to=assistant"

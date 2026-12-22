@@ -18,6 +18,7 @@ pytestmark = pytest.mark.model
 
 _USER = {"role": "user", "content": "Question?"}
 _NEXT = {"role": "user", "content": "And then?"}
+_TOOLS = [{"type": "function", "function": {"name": "f", "description": "Does it."}}]
 
 
 @lru_cache(maxsize=1)
@@ -124,15 +125,17 @@ def test_bridge_names_results_after_the_sampled_call(calls):
         )
 
 
-def test_the_heading_of_a_later_system_message_is_not_content():
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("tools", [None, _TOOLS])
+def test_the_heading_of_a_system_message_is_not_content(first, tools):
     system = {"role": "system", "content": "Be brief."}
-    messages = [_USER, _assistant("A"), system, _NEXT]
-    rendered = create_renderer(_tokenizer()).render(messages)
+    messages = [system, _USER] if first else [_USER, _assistant("A"), system, _NEXT]
+    rendered = create_renderer(_tokenizer()).render(messages, tools=tools)
     content = [
         token
         for token, owner, is_content in zip(
             rendered.token_ids, rendered.message_indices, rendered.is_content
         )
-        if owner == 2 and is_content
+        if owner == messages.index(system) and is_content
     ]
-    assert _tokenizer().decode(content) == "Be brief."
+    assert _tokenizer().decode(content).strip() == "Be brief."

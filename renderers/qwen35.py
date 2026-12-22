@@ -18,7 +18,7 @@ The Qwen3.5 family takes images as well. As in the template, an image is one
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from functools import partial
 from itertools import count
 from typing import Any
@@ -40,7 +40,7 @@ from renderers.base import (
 )
 from renderers.configs import Qwen35RendererConfig
 from renderers.parsing import parse_qwen35
-from renderers.media import is_image_part, is_video_part
+from renderers.media import is_image_part, text_of
 from renderers.stream import TokenRenderer, TokenStream
 
 # ---------------------------------------------------------------------------
@@ -172,6 +172,8 @@ class Qwen35Renderer(TokenRenderer):
         self._image_pad = self._token_id("<|image_pad|>")
         self._video_pad = self._token_id("<|video_pad|>")
 
+    media_kinds = ("image",)
+
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
         """Token-id → modality marker (1 = image, 2 = video) used by the
@@ -179,16 +181,6 @@ class Qwen35Renderer(TokenRenderer):
         ``Qwen3VLRenderer``.
         """
         return {self._image_pad: 1, self._video_pad: 2}
-
-    @staticmethod
-    def _content_has_media(content: Any) -> bool:
-        """True when ``content`` is a structured list containing image / video parts."""
-        if not isinstance(content, list):
-            return False
-        return any(
-            isinstance(item, dict) and (is_image_part(item) or is_video_part(item))
-            for item in content
-        )
 
     def _emit_image(
         self,
@@ -238,19 +230,11 @@ class Qwen35Renderer(TokenRenderer):
         between two media blocks in one pass.
         """
         parts: list[Any] = [""]  # text and media, starting and ending with text
-        for item in self._iter_content_parts(content):
-            if isinstance(item, dict) and is_image_part(item):
+        for item in content:
+            if is_image_part(item):
                 parts += [item, ""]
-            elif isinstance(item, dict) and is_video_part(item):
-                raise NotImplementedError(
-                    f"Video parts are not yet supported by {type(self).__name__}."
-                )
-            elif isinstance(item, str):
-                parts[-1] += item
-            elif isinstance(item, dict) and "text" in item:
-                parts[-1] += item["text"]
             else:
-                raise ValueError(f"Unexpected content item: {item}")
+                parts[-1] += item["text"]
         parts[0] = parts[0].lstrip()
         parts[-1] = parts[-1].rstrip()
 
@@ -263,44 +247,6 @@ class Qwen35Renderer(TokenRenderer):
         out.segments([*pending, (suffix, False)], msg_idx)
 
     # ------------------------------------------------------------------
-    # Content rendering (mirrors the render_content Jinja macro)
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _iter_content_parts(content: list[Any]) -> Iterable[Any]:
-        return content
-
-    @classmethod
-    def _render_content(cls, content: Any) -> str:
-        """Render message content to a text string (before tokenization).
-
-        Handles string, list of text parts, and None. Image / video parts
-        are silently skipped — callers that need the per-message text
-        view (e.g. ``_last_query_index``, system / assistant / tool
-        rendering) just want the text. The user branch detects media
-        separately via ``_content_has_media`` and emits an
-        image-interleaved stream that doesn't go through this helper.
-        """
-        if content is None:
-            return ""
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for item in cls._iter_content_parts(content):
-                if isinstance(item, str):
-                    parts.append(item)
-                elif isinstance(item, dict):
-                    if is_image_part(item) or is_video_part(item):
-                        continue
-                    if "text" in item:
-                        parts.append(item["text"])
-                    else:
-                        raise ValueError(f"Unexpected content item: {item}")
-            return "".join(parts)
-        raise TypeError(f"Unexpected content type: {type(content)}")
-
-    # ------------------------------------------------------------------
     # last_query_index computation
     # ------------------------------------------------------------------
 
@@ -308,7 +254,7 @@ class Qwen35Renderer(TokenRenderer):
     def _is_user_query_message(msg: Message) -> bool:
         if msg.get("role") != "user":
             return False
-        content = Qwen35Renderer._render_content(msg.get("content")).strip()
+        content = text_of(msg["content"]).strip()
         return not (
             content.startswith("<tool_response>")
             and content.endswith("</tool_response>")
@@ -415,7 +361,7 @@ class Qwen35Renderer(TokenRenderer):
             segments.append((_TOOLS_FOOTER, False))
             segments.append((_TOOLS_INSTRUCTIONS, False))
             if first_is_system:
-                sys_content = self._render_content(messages[0].get("content")).strip()
+                sys_content = text_of(messages[0]["content"]).strip()
                 if sys_content:
                     segments.append(("\n\n", False))
                     segments.append((sys_content, True))
@@ -423,7 +369,7 @@ class Qwen35Renderer(TokenRenderer):
             out.special(self._im_end, sys_idx)
             out.text("\n", sys_idx)
         elif first_is_system:
-            sys_content = self._render_content(messages[0].get("content")).strip()
+            sys_content = text_of(messages[0]["content"]).strip()
             if (
                 sys_content
                 or reasoning_instructions
@@ -454,11 +400,7 @@ class Qwen35Renderer(TokenRenderer):
         # ── 3. Iterate messages ─────────────────────────────────────
         for i, msg in enumerate(messages):
             role = msg["role"]
-            if role in ("system", "assistant") and self._content_has_media(
-                msg.get("content")
-            ):
-                raise ValueError(f"Images are not supported in {role} messages.")
-            content = self._render_content(msg.get("content")).strip()
+            content = text_of(msg["content"]).strip()
 
             if role == "system":
                 if i != 0:
@@ -466,8 +408,8 @@ class Qwen35Renderer(TokenRenderer):
                 continue  # Already handled above
 
             elif role == "user":
-                raw_content = msg.get("content")
-                if self._content_has_media(raw_content):
+                raw_content = msg["content"]
+                if isinstance(raw_content, list):
                     self._emit_user_with_media(
                         out, raw_content, i, emit_image=emit_image
                     )
@@ -590,10 +532,10 @@ class Qwen35Renderer(TokenRenderer):
 
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
-            raw_content = msg.get("content")
-            content = self._render_content(raw_content).strip()
+            raw_content = msg["content"]
+            content = text_of(raw_content).strip()
             if role == "user":
-                if self._content_has_media(raw_content):
+                if isinstance(raw_content, list):
                     self._emit_user_with_media(
                         out, raw_content, i, emit_image=emit_image
                     )
@@ -780,7 +722,7 @@ class Qwen35Renderer(TokenRenderer):
         next_is_tool = (
             msg_idx + 1 < len(messages) and messages[msg_idx + 1]["role"] == "tool"
         )
-        raw_content = messages[msg_idx].get("content")
+        raw_content = messages[msg_idx]["content"]
 
         if not prev_is_tool:
             out.special(self._im_start, msg_idx)
@@ -789,10 +731,7 @@ class Qwen35Renderer(TokenRenderer):
         out.text("\n", msg_idx)
         out.special(self._tool_response, msg_idx)
 
-        if self._content_has_media(raw_content):
-            # ``_content_has_media`` returns False unless content is a list,
-            # but the type checker can't follow that through the call.
-            assert isinstance(raw_content, list)
+        if isinstance(raw_content, list):
             self._emit_media_content(
                 out,
                 "\n",
@@ -802,7 +741,7 @@ class Qwen35Renderer(TokenRenderer):
                 emit_image=emit_image,
             )
         else:
-            content = self._render_content(raw_content).strip()
+            content = text_of(raw_content).strip()
             # ``\n`` + content + ``\n`` — body is the middle segment only.
             # Single BPE pass over the joined text preserves boundary
             # merges.

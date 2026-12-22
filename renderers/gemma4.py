@@ -44,7 +44,7 @@ from renderers.base import (
 )
 
 from renderers.configs import Gemma4RendererConfig
-from renderers.media import is_image_part, is_video_part
+from renderers.media import is_image_part, text_of
 from renderers.stream import BufferedTokenStream, TokenRenderer
 
 _ESCAPE = '<|"|>'
@@ -399,6 +399,9 @@ class Gemma4Renderer(TokenRenderer):
         )
         return token_id
 
+    media_kinds = ("image",)
+    media_roles = ("user", "assistant", "tool")
+
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
         return {self._image: 1}
@@ -414,8 +417,9 @@ class Gemma4Renderer(TokenRenderer):
         *,
         assistant_body: bool,
     ) -> None:
-        # The engine puts the begin and end tokens around the image.
-        em.special(self._image, is_sampled=assistant_body, is_content=True)
+        # The engine puts the begin and end tokens around the image. The model
+        # never samples media, in any role.
+        em.special(self._image, is_content=not assistant_body)
         em.add_media("image", part)
 
     def _emit_content(
@@ -425,44 +429,16 @@ class Gemma4Renderer(TokenRenderer):
         role: str,
     ) -> bool:
         is_assistant = role == "assistant"
-        if isinstance(content, str):
-            text = _strip_thinking(content) if is_assistant else content.strip()
-            em.text(text, is_sampled=is_assistant, is_content=True)
-            return bool(text.strip())
-        if content is None:
-            return False
         if not isinstance(content, list):
-            text = str(content).strip()
-            em.text(text, is_sampled=is_assistant, is_content=True)
-            return bool(text)
-
+            content = [{"type": "text", "text": text_of(content)}]
         has_content = False
-        for item in content:
-            if not isinstance(item, Mapping):
-                raise ValueError(f"Unexpected Gemma 4 content item: {item!r}")
-            # Classify media before text: HF Arrow schema unification
-            # (``Dataset.from_list`` over a heterogeneous content list) adds
-            # ``text: None`` to every image part, so a key-presence check on
-            # ``text`` would swallow images and skip token expansion.
-            part = dict(item)
+        for part in content:
             if is_image_part(part):
-                self._emit_image(
-                    em,
-                    part,
-                    assistant_body=is_assistant,
-                )
+                self._emit_image(em, part, assistant_body=is_assistant)
                 has_content = True
-            elif is_video_part(part) or part.get("type") in (
-                "audio",
-                "input_audio",
-            ):
-                raise NotImplementedError(
-                    "Gemma4Renderer currently supports image inputs; audio and "
-                    "video inputs are not yet implemented."
-                )
-            elif part.get("type") == "text" or "text" in part:
-                raw = str(part.get("text") or "")
-                text = _strip_thinking(raw) if is_assistant else raw.strip()
+            else:
+                text = part["text"]
+                text = _strip_thinking(text) if is_assistant else text.strip()
                 em.text(text, is_sampled=is_assistant, is_content=True)
                 has_content = has_content or bool(text.strip())
         return has_content
@@ -485,27 +461,10 @@ class Gemma4Renderer(TokenRenderer):
                 is_content=assistant_body,
             )
 
-        media: list[dict[str, Any]] = []
+        media: list[Any] = []
         if isinstance(response, list):
-            text = ""
-            for raw_part in response:
-                if not isinstance(raw_part, Mapping):
-                    continue
-                # Media before text, for the same schema-unification reason
-                # as ``_emit_content``.
-                part = dict(raw_part)
-                if is_image_part(part):
-                    media.append(part)
-                elif is_video_part(part) or part.get("type") in (
-                    "audio",
-                    "input_audio",
-                ):
-                    raise NotImplementedError(
-                        "Gemma4Renderer tool responses currently support images only."
-                    )
-                elif part.get("type") == "text" or "text" in part:
-                    text += str(part.get("text") or "")
-            response = text
+            media = [part for part in response if is_image_part(part)]
+            response = text_of(response)
 
         if isinstance(response, Mapping):
             em.text(
@@ -585,29 +544,13 @@ class Gemma4Renderer(TokenRenderer):
                 em.text("\n")
                 previous_message_type = "think"
             if first_is_system:
-                content = messages[0].get("content")
+                content = messages[0]["content"]
                 if isinstance(content, str):
                     em.text(content.strip(), is_sampled=False, is_content=True)
-                elif isinstance(content, list):
-                    for item in content:
-                        # ``"text" in item`` alone would accept a schema-unified
-                        # image part (which carries ``text: None``) and silently
-                        # drop the image, so reject media parts explicitly.
-                        part = dict(item) if isinstance(item, Mapping) else {}
-                        if (
-                            not part
-                            or "text" not in part
-                            or is_image_part(part)
-                            or is_video_part(part)
-                        ):
-                            raise ValueError(
-                                "Gemma 4 system content lists may contain text parts only."
-                            )
-                        em.text(
-                            str(part.get("text") or "").strip() + " ",
-                            is_sampled=False,
-                            is_content=True,
-                        )
+                else:
+                    for part in content:
+                        text = part["text"].strip() + " "
+                        em.text(text, is_sampled=False, is_content=True)
             if tools:
                 for tool in tools:
                     if tool.get("type") not in (None, "function"):

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from renderers.media import text_of
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
@@ -90,7 +91,6 @@ class MiniMaxM2Renderer(TokenRenderer):
             model, _M25_IDENTITY
         )
         # M2 and M2.1 render null content as nothing, M2.5 as the word "None".
-        self._null_content = "" if model in _IDENTITIES else "None"
         self.effective_thinking_retention = resolve_thinking_retention(
             self.config,
             "tool_cycle",
@@ -103,21 +103,6 @@ class MiniMaxM2Renderer(TokenRenderer):
         self._think_end = self._token_id("</think>")
         self._tool_call_tok = self._token_id("<minimax:tool_call>")
         self._tool_call_end_tok = self._token_id("</minimax:tool_call>")
-
-    def _visible_text(self, content: Any) -> str:
-        if content is None:
-            return self._null_content
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for item in content:
-                if isinstance(item, str):
-                    parts.append(item)
-                elif isinstance(item, dict) and item.get("type") == "text":
-                    parts.append(item.get("text", ""))
-            return "".join(parts)
-        return str(content)
 
     def _render_messages(
         self,
@@ -137,11 +122,7 @@ class MiniMaxM2Renderer(TokenRenderer):
         out.special(self._bos, sys_idx)
         out.special(self._role, sys_idx)
 
-        sys_content = (
-            self._visible_text(messages[0].get("content") or "")
-            if first_is_system
-            else ""
-        )
+        sys_content = text_of(messages[0]["content"]) if first_is_system else ""
         # Body = caller's system content (if any). Default system message
         # is template-injected scaffold; tools header / per-tool JSON /
         # footer / instructions are scaffold too (the tools dict is
@@ -183,7 +164,7 @@ class MiniMaxM2Renderer(TokenRenderer):
 
             if role == "user":
                 out.special(self._role, orig_idx)
-                user_content = self._visible_text(msg.get("content", ""))
+                user_content = text_of(msg["content"])
                 user_segments: list[tuple[str, bool]] = [("user\n", False)]
                 if user_content:
                     user_segments.append((user_content, True))
@@ -290,7 +271,7 @@ class MiniMaxM2Renderer(TokenRenderer):
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
             if role == "user":
-                content = self._visible_text(msg.get("content", ""))
+                content = text_of(msg["content"])
                 out.special(self._role, i)
                 user_segments: list[tuple[str, bool]] = [("user\n", False)]
                 if content:
@@ -328,7 +309,7 @@ class MiniMaxM2Renderer(TokenRenderer):
         conv_idx,
         last_user_index,
     ):
-        content = self._visible_text(msg.get("content", ""))
+        content = text_of(msg["content"])
 
         reasoning_content = ""
         if isinstance(given := message_reasoning(msg), str):
@@ -394,19 +375,26 @@ class MiniMaxM2Renderer(TokenRenderer):
         out.special(self._eos, orig_idx, is_sampled=True, is_content=True)
         out.text("\n", orig_idx)
 
+    def _set_parts(self, message: Message, content: list[Any]) -> None:
+        # The template reads ``{"output": ...}`` in the results of tools.
+        if message.get("role") != "tool" or not any(
+            isinstance(part, dict) and "output" in part for part in content
+        ):
+            super()._set_parts(message, content)
+
     def _tool_results(self, content: Any) -> list[tuple[str, str]]:
         """Split tool content into ``(result, closing tag)`` pairs.
 
         A list renders as one ``<response>`` per part, closed on its own line.
         """
         if not isinstance(content, list):
-            return [(self._visible_text(content), "</response>")]
+            return [(text_of(content), "</response>")]
         results = []
         for part in content:
             if isinstance(part, dict) and "output" in part:
                 part = part["output"]
             elif isinstance(part, dict) and part.get("type") == "text":
-                part = part.get("text", part)
+                part = part["text"]
             results.append((str(part), "\n</response>"))
         return results
 
@@ -433,7 +421,7 @@ class MiniMaxM2Renderer(TokenRenderer):
         # Results are separated by ``\n``. It goes with the message before it,
         # so that ``>\n`` stays one token.
         segments: list[tuple[str, bool]] = [("" if prev_is_tool else "\n", False)]
-        for i, (result, close) in enumerate(self._tool_results(msg.get("content", ""))):
+        for i, (result, close) in enumerate(self._tool_results(msg["content"])):
             opening = "\n<response>" if i else "<response>"
             segments += [(opening, False), (result, True), (close, False)]
         segments.append(("\n" if next_is_tool else "", False))

@@ -11,7 +11,6 @@ Key differences from GLM-5:
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from renderers.base import (
     Message,
@@ -25,6 +24,7 @@ from renderers.base import (
     unmark_prefill,
     name_and_arguments,
 )
+from renderers.media import text_of
 from renderers.configs import GLM45RendererConfig
 from renderers.parsing import parse_glm
 from renderers.stream import TokenRenderer, TokenStream
@@ -88,22 +88,6 @@ class GLM45Renderer(TokenRenderer):
         self._arg_value_end = self._token_id("</arg_value>")
 
     @staticmethod
-    def _visible_text(content: Any) -> str:
-        if content is None:
-            return "None"
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for item in content:
-                if isinstance(item, str):
-                    parts.append(item)
-                elif isinstance(item, dict) and item.get("type") == "text":
-                    parts.append(item.get("text", ""))
-            return "".join(parts)
-        return str(content)
-
-    @staticmethod
     def _last_user_index(messages: list[Message]) -> int:
         for i in range(len(messages) - 1, -1, -1):
             if messages[i].get("role") == "user":
@@ -141,7 +125,7 @@ class GLM45Renderer(TokenRenderer):
         # ── Iterate messages ────────────────────────────────────────
         for i, msg in enumerate(messages):
             role = msg["role"]
-            content = self._visible_text(msg.get("content", ""))
+            content = text_of(msg["content"])
 
             # A user/tool role marker that closes generation belongs to
             # the preceding assistant's sampled output, not the next body.
@@ -267,7 +251,7 @@ class GLM45Renderer(TokenRenderer):
         # *actually* produced this step.
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
-            content = self._visible_text(msg.get("content", ""))
+            content = text_of(msg["content"])
             if role == "user":
                 if not (i == 0 and last_prev == self._user):
                     out.special(self._user, i)

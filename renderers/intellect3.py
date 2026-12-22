@@ -29,19 +29,18 @@ class Intellect3Renderer(PrimeQwen3Renderer):
     def _render_before_tool_calls(
         self, message: Message, message_index: int, builder: _TokenBuilder
     ) -> None:
-        content = message.get("content")
+        content = message["content"]
         reasoning = message_reasoning(message)
         if reasoning is None and "reasoning_content" not in message:
-            segments = [("assistant\n", False)]
-            if isinstance(content, str):
-                segments.append((content.strip() + "\n\n", True))
+            segments = [("assistant\n", False), (content.strip() + "\n\n", True)]
             builder.emit_assistant_segments(segments, message_index)
             return
         # Without content, the template drops the reasoning too. The model did write it, so it stays.
-        text = content.strip() if isinstance(content, str) else ""
         builder.emit_text("assistant\n", message_index, sampled=False, content=False)
         self._render_reasoning(reasoning, message_index, builder)
-        builder.emit_text(f"\n{text}\n\n", message_index, sampled=True, content=True)
+        builder.emit_text(
+            f"\n{content.strip()}\n\n", message_index, sampled=True, content=True
+        )
 
 
 __all__ = ["Intellect3Renderer"]

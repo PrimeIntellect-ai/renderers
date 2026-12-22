@@ -125,6 +125,12 @@ def test_a_result_can_refer_to_a_tool(model, bundled, wrapped):
         assert bridged is not None and bridged.token_ids == full.token_ids
 
 
+def test_only_a_result_can_refer_to_a_tool(model):
+    question = {"role": "user", "content": [{"type": "tool_reference", "name": "shot"}]}
+    with pytest.raises(ValueError, match="Unexpected content part"):
+        create_renderer(load_test_tokenizer(model)).render([question], tools=TOOLS)
+
+
 def test_parallel_results_need_the_ids_of_the_calls_to_be_bridged(model):
     results = [{"tool_call_id": i, "content": f"result {i}"} for i in "01"]
     _, bridged = _render(model, _chat([_call(id="0"), _call(id="1")], *results))
@@ -142,7 +148,7 @@ def test_images_in_one_message(model):
 
     messages = _chat(calls, {"content": [{"id": "0", "output": [VIDEO]}]})
     renderer = create_renderer(load_test_tokenizer(model))
-    with pytest.raises(NotImplementedError, match="video_url"):
+    with pytest.raises(NotImplementedError, match="video"):
         renderer.render(messages)
-    with pytest.raises(NotImplementedError, match="video_url"):
+    with pytest.raises(NotImplementedError, match="video"):
         renderer.bridge_to_next_turn([1], [2], messages[2:])

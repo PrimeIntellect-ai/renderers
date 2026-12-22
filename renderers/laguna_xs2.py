@@ -50,10 +50,10 @@ from __future__ import annotations
 
 import json
 
+from renderers.media import text_of
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
-    Content,
     Message,
     ParsedResponse,
     RenderedTokens,
@@ -162,34 +162,6 @@ class LagunaXS2Renderer(TokenRenderer):
         self._tool_call = self._token_id("<tool_call>")
         self._tool_call_end = self._token_id("</tool_call>")
 
-    @staticmethod
-    def _visible_text(content: Content | None) -> str:
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for item in content:
-                if isinstance(item, dict) and item.get("type") == "text":
-                    parts.append(item.get("text", ""))
-            return "".join(parts)
-        return ""
-
-    @staticmethod
-    def _thinking_text(content: Content | None) -> str:
-        """Concatenate ``ThinkingPart`` entries from list-form content.
-
-        Used as a reasoning source in ``_render_assistant`` when neither
-        ``reasoning`` nor ``reasoning_content`` is present on the message.
-        Returns ``""`` for any non-list input.
-        """
-        if not isinstance(content, list):
-            return ""
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, dict) and item.get("type") == "thinking":
-                parts.append(item.get("thinking", ""))
-        return "".join(parts)
-
     def _render_messages(
         self,
         messages: list[Message],
@@ -206,7 +178,7 @@ class LagunaXS2Renderer(TokenRenderer):
         system_msg_idx = -1
         caller_has_system = bool(messages and messages[0].get("role") == "system")
         if caller_has_system:
-            system_content = self._visible_text(messages[0].get("content"))
+            system_content = messages[0]["content"]
             system_msg_idx = 0
 
         has_sys_content = bool(system_content and system_content.strip())
@@ -248,7 +220,7 @@ class LagunaXS2Renderer(TokenRenderer):
 
         # ── Per-message loop ──────────────────────────────────────────
         for i, msg in enumerate(messages):
-            content = self._visible_text(msg.get("content"))
+            content = text_of(msg["content"])
 
             match msg["role"]:
                 case "system":
@@ -369,7 +341,7 @@ class LagunaXS2Renderer(TokenRenderer):
             tag = tags.get(msg.get("role") or "")
             if tag is None:
                 return None
-            content = self._visible_text(msg.get("content"))
+            content = text_of(msg["content"])
             segs: list[tuple[str, bool]] = [(f"<{tag}>\n", False)]
             if content:
                 segs.append((content, True))
@@ -461,16 +433,8 @@ class LagunaXS2Renderer(TokenRenderer):
         self, msg: Message, content: str
     ) -> tuple[str, str]:
         """Return the reasoning and the body as the templates split them."""
-        reasoning_content = ""
-        if isinstance(given := _message_reasoning(msg), str):
-            reasoning_content = given
-        else:
-            # When the caller stores reasoning as a ``ThinkingPart`` inside
-            # a list-form ``content`` (e.g. after parse_response →
-            # reserialize), pull it out here so it survives the re-render.
-            part_thinking = self._thinking_text(msg.get("content"))
-            if part_thinking:
-                reasoning_content = part_thinking
+        given = _message_reasoning(msg)
+        reasoning_content = given if isinstance(given, str) else ""
         if "</think>" in content:
             before, *_, content = content.split("</think>")
             if not reasoning_content:
@@ -582,7 +546,7 @@ class LagunaXS21Renderer(LagunaXS2Renderer):
         system_content = self._default_system_message
         caller_has_system = bool(messages and messages[0].get("role") == "system")
         if caller_has_system:
-            system_content = self._visible_text(messages[0].get("content"))
+            system_content = messages[0]["content"]
 
         has_sys_content = bool(system_content and system_content.strip())
         # The template's gate is ``has_sys or tools or enable_thinking`` —
@@ -609,7 +573,7 @@ class LagunaXS21Renderer(LagunaXS2Renderer):
 
         # ── Per-message loop ──────────────────────────────────────────
         for i, msg in enumerate(messages):
-            content = self._visible_text(msg.get("content"))
+            content = text_of(msg["content"])
 
             match msg["role"]:
                 case "system":
@@ -731,7 +695,7 @@ class LagunaXS21Renderer(LagunaXS2Renderer):
             role = msg.get("role")
             if role not in _OPEN:
                 return None
-            content = self._visible_text(msg.get("content"))
+            content = text_of(msg["content"])
             lead = "\n" if i == 0 else ""
             segs: list[tuple[str, bool]] = [(lead + _OPEN[role], False)]
             if content:
@@ -754,13 +718,8 @@ class LagunaXS21Renderer(LagunaXS2Renderer):
         msg_idx: int,
         content: str,
     ) -> None:
-        reasoning_content = ""
-        if isinstance(given := _message_reasoning(msg), str):
-            reasoning_content = given
-        else:
-            part_thinking = self._thinking_text(msg.get("content"))
-            if part_thinking:
-                reasoning_content = part_thinking
+        given = _message_reasoning(msg)
+        reasoning_content = given if isinstance(given, str) else ""
 
         # ``<assistant>`` plus the think tag that follows are exactly the
         # generation prompt for the active mode — template-injected

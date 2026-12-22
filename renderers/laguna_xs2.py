@@ -350,12 +350,11 @@ class LagunaXS2Renderer(TokenRenderer):
             tool_start_id=self._tool_call,
             assistant_prefix="<assistant>",
         )
-        if boundary.is_open:
-            if any(t in self.get_stop_token_ids() for t in previous_completion_ids):
-                return None
-            previous_completion_ids = [*previous_completion_ids, self._think_end]
+        previous_completion_ids, stopped_in_reasoning = self._close_open_reasoning_turn(
+            boundary.is_open, previous_completion_ids, [self._think_end]
+        )
 
-        if should_rerender_for_thinking_retention(
+        if not stopped_in_reasoning and should_rerender_for_thinking_retention(
             self.effective_thinking_retention,
             new_messages,
         ):
@@ -737,12 +736,11 @@ class LagunaXS21Renderer(LagunaXS2Renderer):
             tool_start_id=self._tool_call,
             assistant_prefix="<assistant>",
         )
-        if boundary.is_open:
-            if any(t in self.get_stop_token_ids() for t in previous_completion_ids):
-                return None
-            previous_completion_ids = [*previous_completion_ids, self._think_end]
+        previous_completion_ids, stopped_in_reasoning = self._close_open_reasoning_turn(
+            boundary.is_open, previous_completion_ids, [self._think_end]
+        )
 
-        if should_rerender_for_thinking_retention(
+        if not stopped_in_reasoning and should_rerender_for_thinking_retention(
             self.effective_thinking_retention,
             new_messages,
         ):

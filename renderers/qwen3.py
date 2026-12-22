@@ -290,6 +290,7 @@ class Qwen3Renderer(TokenRenderer):
         ):
             return None
 
+        stopped_in_reasoning = False
         if self._has_reasoning:
             boundary = scan_reasoning(
                 self._tokenizer,
@@ -299,12 +300,13 @@ class Qwen3Renderer(TokenRenderer):
                 tool_start_id=self._tool_call,
                 tool_start_closes_reasoning=True,
             )
-            if boundary.is_open:
-                if any(t in self.get_stop_token_ids() for t in previous_completion_ids):
-                    return None
-                previous_completion_ids = [*previous_completion_ids, self._think_end]
+            previous_completion_ids, stopped_in_reasoning = (
+                self._close_open_reasoning_turn(
+                    boundary.is_open, previous_completion_ids, [self._think_end]
+                )
+            )
 
-        if should_rerender_for_thinking_retention(
+        if not stopped_in_reasoning and should_rerender_for_thinking_retention(
             self.effective_thinking_retention,
             new_messages,
             is_user_query=self._is_user_query_message,

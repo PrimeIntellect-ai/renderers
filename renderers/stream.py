@@ -284,6 +284,33 @@ class TokenRenderer:
             return None
         return token_id
 
+    def get_stop_token_ids(self) -> list[int]:
+        """Token ids that close a turn for this checkpoint."""
+        raise NotImplementedError
+
+    def _close_open_reasoning_turn(
+        self,
+        is_open: bool,
+        completion_ids: list[int],
+        close_ids: Sequence[int] = (),
+    ) -> tuple[list[int], bool]:
+        """Resolve a prior turn whose reasoning region is still open.
+
+        Returns ``(completion_ids, stopped_in_reasoning)``. A region left open
+        by a sampled stop token is not damage: the sampler already closed the
+        turn, so the sampled tokens *are* the turn and come back verbatim. The
+        caller must then not decline: the documented fallback re-renders the
+        parsed assistant message, which renders empty content and drops the
+        reasoning that was still inside the region, so every later turn stops
+        being an extension of what was sampled. A turn truncated mid-reasoning
+        (no stop token) gets ``close_ids`` appended, as before.
+        """
+        if not is_open:
+            return completion_ids, False
+        if any(token in self.get_stop_token_ids() for token in completion_ids):
+            return completion_ids, True
+        return [*completion_ids, *close_ids], False
+
     def _encode(self, text: str) -> list[int]:
         if not text:
             return []

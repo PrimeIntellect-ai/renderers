@@ -486,12 +486,11 @@ class Hy3Renderer(TokenRenderer):
             close_marker=_THINK_END,
             assistant_prefix="<｜hy_Assistant:opensource｜>",
         )
-        if boundary.is_open:
-            if any(t in self.get_stop_token_ids() for t in previous_completion_ids):
-                return None
-            previous_completion_ids = [*previous_completion_ids, self._think_end]
+        previous_completion_ids, stopped_in_reasoning = self._close_open_reasoning_turn(
+            boundary.is_open, previous_completion_ids, [self._think_end]
+        )
 
-        if should_rerender_for_thinking_retention(
+        if not stopped_in_reasoning and should_rerender_for_thinking_retention(
             self._thinking_retention_for(tools),
             new_messages,
         ):

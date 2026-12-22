@@ -155,11 +155,13 @@ renderer = create_renderer(tokenizer, chat_template_kwargs={"clear_thinking": Fa
 | <img src="docs/images/logos/tml.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;TML | Inkling, Inkling Small | `inkling` | images, audio |
 | | Inkling 2 Small, Mini | `inkling-2` | |
 | <img src="docs/images/logos/prime-intellect.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Prime&nbsp;Intellect | INTELLECT-4 | `intellect-4` | |
-| | Qwen3 0.6B, 1.7B | `prime-qwen3` | |
+| | Qwen3 0.6B, 1.7B\*\*\* | `prime-qwen3` | |
 
 \* One placeholder per image. The inference engine has to process the images itself.
 
 \*\* Not chosen by name: pass `DeepSeekV41RendererConfig()`.
+
+\*\*\* Our own versions of Qwen3 with a different chat template, which prime-rl uses in its CI. Qwen's own models use `qwen3`.
 
 `create_renderer` raises an error for an unknown model, since a wrong template would corrupt prompts without any other sign. If your fine-tune uses the template of a supported model, pass that renderer's config. Otherwise, [write your own renderer](docs/custom-renderers.md).
 

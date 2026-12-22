@@ -229,6 +229,9 @@ class _TokenStream:
 class MuseGlimmerRenderer(TokenRenderer):
     """Deterministic message → token renderer for Muse Glimmer (ATEM)."""
 
+    supports_previous_tool_call_ids = True
+    names_tool_results = True
+
     _config_cls = MuseGlimmerRendererConfig
 
     @property
@@ -814,20 +817,6 @@ class MuseGlimmerRenderer(TokenRenderer):
                 ]
             completion.append(self._eot)
 
-        # ATEM carries no call IDs, so a bridge cannot associate unnamed results
-        # with distinct function names. Full rendering can use the history's IDs.
-        unnamed = [
-            m for m in new_messages if m.get("role") == "tool" and not m.get("name")
-        ]
-        names: list[str] = []
-        if unnamed:
-            parsed = self.parse_response(
-                previous_completion_ids, tools=tools, prompt_ids=previous_prompt_ids
-            )
-            names = [c.name for c in parsed.tool_calls if c.name]
-            if len(names) != len(unnamed) or len(set(names)) > 1:
-                return None
-
         previous = list(previous_prompt_ids) + completion
         stream = _TokenStream(self._tokenizer)
         for i, msg in enumerate(new_messages):
@@ -835,8 +824,7 @@ class MuseGlimmerRenderer(TokenRenderer):
             if role == "user":
                 self._emit_user(stream, msg, i)
             elif role == "tool":
-                name = msg.get("name") or names.pop(0)
-                self._emit_tool(stream, msg, i, str(name))
+                self._emit_tool(stream, msg, i, str(msg["name"]))
             else:
                 return None
         stream.special(self._start, -1, sampled=False, content=False)

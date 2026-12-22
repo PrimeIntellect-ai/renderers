@@ -459,3 +459,52 @@ def test_qwen3_vl_bridge_drops_a_later_system_message():
     without = renderer.bridge_to_next_turn(prompt, completion, [user])
     assert with_system is not None and without is not None
     assert with_system.token_ids == without.token_ids
+
+
+@pytest.mark.model
+@pytest.mark.parametrize(
+    "model",
+    [
+        "google/gemma-4-31B-it",
+        "meta-models/Muse-Glimmer-30B",
+        "openai/gpt-oss-20b",
+        "thinkingmachines/Inkling",
+        "thinkingmachines/Inkling-2-Mini",
+    ],
+)
+def test_results_without_a_name_are_matched_by_the_id_of_the_call(model):
+    """These templates write the name of the tool, which clients often leave out."""
+    from renderers import create_renderer
+
+    tokenizer, _ = _load(model, MODEL_RENDERER_MAP[model])
+    renderer = create_renderer(tokenizer)
+    question = {"role": "user", "content": "Weather in Paris, and news?"}
+    calls = [
+        {"id": i, "type": "function", "function": {"name": name, "arguments": {}}}
+        for i, name in (("a", "weather"), ("b", "news"))
+    ]
+    answer = {"role": "assistant", "content": "", "tool_calls": calls}
+    if "gpt-oss" in model:  # its prompt has begun the reasoning
+        answer["reasoning_content"] = "Two calls."
+    results = [
+        {"role": "tool", "tool_call_id": "b", "content": "No news."},
+        {"role": "tool", "tool_call_id": "a", "content": "20 degrees"},
+    ]
+    prompt = renderer.render_ids([question], add_generation_prompt=True)
+    full = renderer.render(
+        [question, answer, *results], add_generation_prompt=True
+    ).token_ids
+    sampled = renderer.render([question, answer, *results]).sampled_mask
+    end = max(i for i, is_sampled in enumerate(sampled) if is_sampled) + 1
+    completion = full[len(prompt) : end]
+
+    def bridge(ids):
+        return renderer.bridge_to_next_turn(
+            prompt, completion, results, previous_tool_call_ids=ids
+        )
+
+    assert bridge(["a", "b"]).token_ids == full
+    # Without the ids, or with those of other calls, nobody knows the tool.
+    assert bridge(None) is None
+    assert bridge(["a"]) is None
+    assert bridge(["x", "y"]) is None

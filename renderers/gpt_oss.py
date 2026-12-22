@@ -127,6 +127,8 @@ class GptOssRenderer(TokenRenderer):
     """Deterministic message → token renderer for OpenAI gpt-oss (harmony)."""
 
     content_format = None
+    supports_previous_tool_call_ids = True
+    names_tool_results = True
 
     @property
     def is_prefix_stable(self) -> bool:
@@ -471,18 +473,6 @@ class GptOssRenderer(TokenRenderer):
             return None
 
         names = extract_message_tool_names(new_messages)
-        if any(
-            m["role"] == "tool" and not name for m, name in zip(new_messages, names)
-        ):
-            # Only the sampled call can name these results.
-            parsed = self.parse_response(
-                previous_completion_ids, prompt_ids=previous_prompt_ids
-            )
-            called = {call.name for call in parsed.tool_calls}
-            if len(called) != 1:
-                return None
-            names = [name or next(iter(called)) for name in names]
-
         out = self._stream(previous_ids)
         for i, msg in enumerate(new_messages):
             self._add_message(out, msg, i, names[i])

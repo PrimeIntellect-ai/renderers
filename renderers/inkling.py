@@ -185,18 +185,6 @@ class InklingRenderer(InklingMessageRenderer):
         ):
             return None
 
-        # A tool message whose name would be recovered from a prior-turn
-        # assistant tool-call id can't be resolved from ``new_messages`` alone
-        # (assistants are excluded), so a bridge would diverge from a full
-        # re-render — refuse and let the caller re-render.
-        for msg in new_messages:
-            if (
-                msg.get("role") == "tool"
-                and not msg.get("name")
-                and msg.get("tool_call_id")
-            ):
-                return None
-
         # Prior assistant turn closes with <|content_model_end_sampling|>;
         # synthesise it on a truncated completion.
         close_ids: set[int] = {self._end_sampling}

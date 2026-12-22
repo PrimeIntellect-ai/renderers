@@ -177,7 +177,9 @@ def test_bridge_keeps_sampled_tokens_and_declines_unprovable_extensions(tokenize
     )
     assert renderer.bridge_to_next_turn(prompt, completion[:-2], [tool]) is None
     assert renderer.bridge_to_next_turn(prompt, malformed, [tool]) is None
-    assert renderer.bridge_to_next_turn(prompt, completion, [unnamed]) is None
+    # Only one tool was called, so it doesn't need a name.
+    unnamed_bridge = renderer.bridge_to_next_turn(prompt, completion, [unnamed])
+    assert unnamed_bridge.token_ids == bridged.token_ids
     assert renderer.bridge_to_next_turn(prompt, completion, [assistant]) is None
     assert renderer.bridge_to_next_turn([], completion, [tool]) is None
     assert renderer.bridge_to_next_turn(prompt, completion, []) is None

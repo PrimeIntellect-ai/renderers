@@ -19,7 +19,6 @@ import json
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
-    attribute_text_segments,
     Message,
     ParsedResponse,
     RenderedTokens,
@@ -502,9 +501,7 @@ class KimiK2Renderer(TokenRenderer):
         out.special(self._im_system, msg_idx)
         out.text(name, msg_idx)
         out.special(self._im_middle, msg_idx)
-        for token_id, is_content in attribute_text_segments(
-            self._tokenizer,
-            [(f"## Return of {tool_call_id}\n", False), (content, True)],
-        ):
-            out.special(token_id, msg_idx, is_content=is_content)
+        out.segments(
+            [(f"## Return of {tool_call_id}\n", False), (content, True)], msg_idx
+        )
         out.special(self._im_end, msg_idx)

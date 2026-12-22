@@ -43,8 +43,7 @@ from renderers.base import (
     Tokenizer,
     ToolCallParseStatus,
     ToolSpec,
-    _get_offset_tokenizer,
-    _infer_offsets_from_decode,
+    encode_with_offsets,
     extract_message_tool_names,
     load_json,
     message_reasoning,
@@ -181,7 +180,7 @@ class _TokenStream:
 
     def __init__(self, tokenizer: Tokenizer):
         self._tokenizer = tokenizer
-        self._offsets = _get_offset_tokenizer(tokenizer)
+        self._content_known = True
         self.tokens: list[int] = []
         self.indices: list[int] = []
         self.sampled: list[bool] = []
@@ -206,14 +205,8 @@ class _TokenStream:
         if not segments:
             return
         full = "".join(s[0] for s in segments)
-        if self._offsets is not None:
-            enc = self._offsets(
-                full, add_special_tokens=False, return_offsets_mapping=True
-            )
-            ids, offsets = list(enc["input_ids"]), list(enc["offset_mapping"])
-        else:
-            ids = self._tokenizer.encode(full, add_special_tokens=False)
-            offsets = _infer_offsets_from_decode(self._tokenizer, ids, full)
+        ids, offsets = encode_with_offsets(self._tokenizer, full)
+        self._content_known &= offsets is not None
         bounds, pos = [], 0
         for seg in segments:
             bounds.append((pos, pos + len(seg[0])))
@@ -236,7 +229,7 @@ class _TokenStream:
 
     def rendered(self, messages: list[Message], *, prefix: int = 0) -> RenderedTokens:
         self.flush()
-        content = self.content if self._offsets is not None else []
+        content = self.content if self._content_known else []
         if content and prefix:
             content = [False] * prefix + content
         return RenderedTokens(

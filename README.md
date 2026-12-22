@@ -73,7 +73,7 @@ sample.token_ids, sample.loss_mask
 | `sampled_mask` | Whether the model samples this token, or the template adds it |
 | `is_content` | Whether the token comes from a message, or from the template around it |
 
-`is_content` needs a tokenizer that reports character offsets. Without them it is empty.
+`is_content` is empty for a custom tokenizer that reports no character offsets and changes the text it encodes.
 
 ## Options
 

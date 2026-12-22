@@ -29,9 +29,7 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    _content_mask_or_empty,
-    _get_offset_tokenizer,
-    _infer_offsets_from_decode,
+    encode_with_offsets,
     extract_message_tool_names,
     load_json,
     message_reasoning,
@@ -497,6 +495,7 @@ class DeepSeekV4Renderer(TokenRenderer):
         message_indices: list[int] = []
         sampled_mask: list[bool] = []
         is_content: list[bool] = []
+        content_known = True
         pending_text: list[tuple[str, int, bool, bool]] = []
 
         def emit_ids(
@@ -520,6 +519,7 @@ class DeepSeekV4Renderer(TokenRenderer):
             let us recover message/sample/content attribution after the
             required single encoding pass.
             """
+            nonlocal content_known
             if not pending_text:
                 return
 
@@ -536,49 +536,17 @@ class DeepSeekV4Renderer(TokenRenderer):
                     spans.append((position, end, message_index, sampled, content))
                 position = end
 
-            offset_tokenizer = _get_offset_tokenizer(self._tokenizer)
-            if offset_tokenizer is None:
-                text_ids = self._tokenizer.encode(
-                    full_text,
-                    add_special_tokens=False,
+            text_ids, offsets = encode_with_offsets(self._tokenizer, full_text)
+            if offsets is None:
+                # Text between special tokens has one sampled state. Its message
+                # is unknown: use the first one that contributed.
+                content_known = False
+                fallback_message_index = next(
+                    (index for _, _, index, _, _ in spans if index >= 0), -1
                 )
-                offsets = _infer_offsets_from_decode(
-                    self._tokenizer,
-                    text_ids,
-                    full_text,
-                )
-                has_content_attribution = False
-                if offsets is None:
-                    # Token IDs remain exact even when a lossy decoder makes
-                    # source boundaries unrecoverable. Text runs separated by
-                    # special tokens have one sampled state, so retain that
-                    # signal and associate the opaque run with a contributing
-                    # caller message.
-                    fallback_message_index = next(
-                        (
-                            span_message_index
-                            for _, _, span_message_index, _, _ in spans
-                            if span_message_index >= 0
-                        ),
-                        spans[-1][2] if spans else -1,
-                    )
-                    fallback_sampled = spans[-1][3] if spans else False
-                    emit_ids(
-                        text_ids,
-                        fallback_message_index,
-                        sampled=fallback_sampled,
-                    )
-                    pending_text.clear()
-                    return
-            else:
-                encoding = offset_tokenizer(
-                    full_text,
-                    add_special_tokens=False,
-                    return_offsets_mapping=True,
-                )
-                text_ids = list(encoding["input_ids"])
-                offsets = list(encoding["offset_mapping"])
-                has_content_attribution = True
+                emit_ids(text_ids, fallback_message_index, sampled=spans[-1][3])
+                pending_text.clear()
+                return
 
             fallback = spans[-1][2:] if spans else (-1, False, False)
             for token_id, (start, end) in zip(text_ids, offsets):
@@ -599,7 +567,7 @@ class DeepSeekV4Renderer(TokenRenderer):
                         break
 
                 message_index, sampled, content = metadata
-                if has_content_attribution and end > start:
+                if end > start:
                     # Preserve every body byte when a BPE token straddles a
                     # scaffold/content boundary. This intentionally permits a
                     # few adjacent scaffold bytes to share the content bit.
@@ -608,8 +576,6 @@ class DeepSeekV4Renderer(TokenRenderer):
                         for span_start, span_end, _, _, span_content in spans
                         if span_start < end and start < span_end
                     )
-                elif not has_content_attribution:
-                    content = False
                 emit_ids(
                     [token_id],
                     message_index,
@@ -821,7 +787,7 @@ class DeepSeekV4Renderer(TokenRenderer):
             token_ids=token_ids,
             message_indices=message_indices,
             sampled_mask=sampled_mask,
-            is_content=_content_mask_or_empty(self._tokenizer, is_content),
+            is_content=is_content if content_known else [],
             message_roles=[message.get("role") or "" for message in messages],
             message_tool_names=extract_message_tool_names(messages),
         )
@@ -926,10 +892,9 @@ class DeepSeekV4Renderer(TokenRenderer):
             message_indices=[-1] * prior_length
             + [order[i] if i >= 0 else i for i in extension.message_indices],
             sampled_mask=[False] * (prior_length + len(extension.token_ids)),
-            is_content=_content_mask_or_empty(
-                self._tokenizer,
-                [False] * prior_length + extension.is_content,
-            ),
+            is_content=[False] * prior_length + extension.is_content
+            if extension.is_content
+            else [],
             message_roles=[message.get("role") or "" for message in new_messages],
             message_tool_names=extract_message_tool_names(new_messages),
         )

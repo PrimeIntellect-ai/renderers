@@ -267,7 +267,7 @@ class RenderedTokens:
     Empty ``sampled_mask`` (``[]``) means the renderer doesn't provide
     this signal — consumers should fall back to attribution-only
     masking. A renderer whose sampled/scaffold boundary depends on
-    character attribution may leave it empty for an offsetless tokenizer.
+    character attribution may leave it empty if the tokenizer doesn't allow it.
 
     ``is_content`` is a per-token signal generalizing the "scaffold vs
     body" distinction across all roles: ``True`` iff the token was
@@ -293,7 +293,8 @@ class RenderedTokens:
 
     Empty ``is_content`` (``[]``) — like ``sampled_mask`` — means the
     renderer doesn't provide the signal. Renderers leave it empty when
-    the supplied tokenizer cannot return character offsets.
+    the tokenizer neither reports character offsets nor decodes its tokens to
+    the text they came from.
 
     ``message_tool_names`` is the per-message tool function name list,
     parallel to ``message_roles`` (same length). For tool-role
@@ -502,8 +503,8 @@ class RenderedTokens:
         the bodies abut on the token axis.
 
         Returns an empty dict when :attr:`is_content` or
-        :attr:`message_roles` is empty (renderer didn't populate the
-        signal, e.g. for an offsetless tokenizer).
+        :attr:`message_roles` is empty: the renderer didn't provide the
+        signal.
 
         Intended for selective loss masking: SFT on tool response
         bodies while RL acts only on assistant turns is the canonical
@@ -701,8 +702,8 @@ class Tokenizer(Protocol):
     Hugging Face tokenizers satisfy this protocol, as can lightweight BYO
     adapters around ``tokenizers.Tokenizer`` or another tokenizer backend.
     Keeping the renderer-facing contract here makes ``transformers`` optional
-    for text rendering. Character offsets are a separate optional capability;
-    see :class:`OffsetTokenizer`.
+    for text rendering. Character offsets are optional; see
+    :class:`OffsetTokenizer`.
     """
 
     name_or_path: str
@@ -720,10 +721,9 @@ class Tokenizer(Protocol):
 class OffsetTokenizer(Tokenizer, Protocol):
     """Tokenizer that can return character offsets alongside token IDs.
 
-    Hand-coded renderers use this optional capability to distinguish caller
-    content from adjacent template scaffold without changing the underlying
-    BPE pass. A basic :class:`Tokenizer` remains sufficient for rendering token
-    IDs; when offsets are unavailable, renderers leave ``is_content`` empty.
+    Renderers need the offsets to tell message content from the template text
+    next to it (``is_content``). For a basic :class:`Tokenizer` they are worked
+    out by decoding its tokens; see :func:`encode_with_offsets`.
     """
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -1956,14 +1956,10 @@ _HAS_OFFSETS: WeakKeyDictionary[Tokenizer, bool] = WeakKeyDictionary()
 
 
 def _get_offset_tokenizer(tokenizer: Tokenizer) -> OffsetTokenizer | None:
-    """Return ``tokenizer`` when it supports character offsets, else ``None``.
+    """Return ``tokenizer`` when it reports character offsets, else ``None``.
 
-    Hand-coded renderers concatenate scaffold + body in one BPE pass to
-    preserve cross-boundary merges, then attribute each resulting token
-    back to its source segment via the fast tokenizer's
-    ``offset_mapping`` (see :func:`attribute_text_segments`). Tokenizers
-    loaded via :func:`load_tokenizer` are ``PreTrainedTokenizerFast``
-    instances that satisfy this capability, but BYO tokenizers need not.
+    Fast tokenizers do. The Python tokenizers of Kimi and Qwen4 don't, and
+    custom ones need not.
     """
     try:
         has_offsets = _HAS_OFFSETS.get(tokenizer)
@@ -1987,25 +1983,19 @@ def _probe_offsets(tokenizer: Tokenizer) -> bool:
     return True
 
 
+_DECODED_TOKENS: WeakKeyDictionary[Tokenizer, dict[int, str]] = WeakKeyDictionary()
+
+
 def _infer_offsets_from_decode(
     tokenizer: Tokenizer,
     token_ids: list[int],
     text: str,
 ) -> list[tuple[int, int]] | None:
-    """Recover token character spans from an exact decoder round-trip.
+    """The characters of ``text`` that each token covers, found by decoding.
 
-    This is a narrow fallback for metadata that does not require exposing
-    content attribution. Some renderers join text from multiple messages in a
-    single BPE pass, so they still need to associate the resulting tokens with
-    the right message when a BYO tokenizer has no native offset mapping.
-
-    Decoding individual tokens is linear and exact for the common BPE/SentencePiece
-    backends. Byte-fallback tokenizers can require multiple tokens before text
-    becomes valid, so a validated cumulative-prefix pass handles that case.
-    If either strategy cannot reconstruct ``text`` exactly, callers must use a
-    conservative renderer-specific message-index fallback. This helper never
-    upgrades the tokenizer's content-attribution capability: ``is_content``
-    remains unavailable without native offsets.
+    ``None`` if the tokens don't decode to ``text``, for example because the
+    tokenizer normalizes it. Characters split over several tokens belong to each
+    of them, as in the offsets of fast tokenizers.
     """
 
     def decode(ids: list[int]) -> str | None:
@@ -2024,42 +2014,53 @@ def _infer_offsets_from_decode(
             return decoded if isinstance(decoded, str) else None
         return None
 
-    pieces: list[str] = []
-    for token_id in token_ids:
-        piece = decode([token_id])
+    try:
+        pieces = _DECODED_TOKENS.setdefault(tokenizer, {})
+    except TypeError:  # cannot be a weak key
+        pieces = {}
+    offsets: list[tuple[int, int]] = []
+    position = index = 0
+    while index < len(token_ids):
+        token_id = token_ids[index]
+        piece = pieces.get(token_id)
         if piece is None:
-            break
-        pieces.append(piece)
-    if len(pieces) == len(token_ids) and "".join(pieces) == text:
-        offsets: list[tuple[int, int]] = []
-        position = 0
-        for piece in pieces:
-            end = position + len(piece)
-            offsets.append((position, end))
-            position = end
-        return offsets
+            piece = decode([token_id])
+            if piece is None:
+                return None
+            pieces[token_id] = piece
+        first = index
+        start = position
+        # An incomplete character decodes to U+FFFD: add tokens until it is whole.
+        while not text.startswith(piece, position):
+            whole = piece.rstrip("\ufffd")
+            if whole == piece or not text.startswith(whole, position):
+                return None
+            offsets.append((start, position + len(whole) + 1))
+            start = position + len(whole)
+            index += 1
+            if index == len(token_ids):
+                return None
+            piece = decode(token_ids[first : index + 1])
+            if piece is None:
+                return None
+        position += len(piece)
+        offsets.append((start, position))
+        index += 1
+    return offsets if position == len(text) else None
 
-    offsets = []
-    previous_end = 0
-    for end_index in range(1, len(token_ids) + 1):
-        prefix = decode(token_ids[:end_index])
-        if prefix is None or len(prefix) < previous_end or not text.startswith(prefix):
-            return None
-        current_end = len(prefix)
-        offsets.append((previous_end, current_end))
-        previous_end = current_end
-    if previous_end != len(text):
-        return None
-    return offsets
 
-
-def _content_mask_or_empty(
-    tokenizer: Tokenizer, content_mask: list[bool]
-) -> list[bool]:
-    """Return exact content attribution, or the empty-list unavailable sentinel."""
-    if _get_offset_tokenizer(tokenizer) is None:
-        return []
-    return content_mask
+def encode_with_offsets(
+    tokenizer: Tokenizer, text: str
+) -> tuple[list[int], list[tuple[int, int]] | None]:
+    """The tokens of ``text`` and the characters each one covers, if known."""
+    offset_tokenizer = _get_offset_tokenizer(tokenizer)
+    if offset_tokenizer is None:
+        token_ids = tokenizer.encode(text, add_special_tokens=False)
+        return token_ids, _infer_offsets_from_decode(tokenizer, token_ids, text)
+    encoding = offset_tokenizer(
+        text, add_special_tokens=False, return_offsets_mapping=True
+    )
+    return list(encoding["input_ids"]), list(encoding["offset_mapping"])
 
 
 def _prefilled_len(
@@ -2131,13 +2132,11 @@ def attribute_text_segments(
     every body byte inside the ``is_content=True`` run at the cost of a
     few adjacent wrap bytes.
 
-    When ``tokenizer`` implements :class:`OffsetTokenizer`, the result's
-    ``has_content_attribution`` flag is true and each bool is exact. For a
-    basic :class:`Tokenizer`, the joined text is still encoded in one pass so
-    token IDs remain identical, but the bools are placeholders and
-    ``has_content_attribution`` is false. Renderers propagate that state as an
-    empty ``RenderedTokens.is_content`` list rather than exposing a partial or
-    inaccurate mask.
+    The positions come from the tokenizer (:class:`OffsetTokenizer`) or from
+    decoding its tokens. If neither works, the token IDs are the same, but the
+    bools are placeholders and ``has_content_attribution`` is false. Renderers
+    then leave ``RenderedTokens.is_content`` empty rather than expose a partial
+    or inaccurate mask.
 
     Empty input or empty joined text returns an empty list.
     """
@@ -2146,12 +2145,6 @@ def attribute_text_segments(
         return AttributedTextSegments([], has_content_attribution=True)
     full_text = "".join(text for text, _ in segments)
 
-    if _get_offset_tokenizer(tokenizer) is None:
-        token_ids = tokenizer.encode(full_text, add_special_tokens=False)
-        return AttributedTextSegments(
-            ((token_id, False) for token_id in token_ids),
-            has_content_attribution=False,
-        )
     kinds = {is_content for _, is_content in segments}
     if len(kinds) == 1:  # no need to know where a token starts
         is_content = kinds.pop()
@@ -2160,14 +2153,14 @@ def attribute_text_segments(
             ((token_id, is_content) for token_id in token_ids),
             has_content_attribution=True,
         )
-    owned = attribute_message_segments(
+    owned, known = attribute_message_segments(
         tokenizer,
         [(text, is_content, -1) for text, is_content in segments],
         overlap_is_content=overlap_is_content,
     )
     return AttributedTextSegments(
         ((token_id, is_content) for token_id, is_content, _ in owned),
-        has_content_attribution=True,
+        has_content_attribution=known,
     )
 
 
@@ -2176,30 +2169,21 @@ def attribute_message_segments(
     segments: "list[tuple[str, bool, int]]",
     *,
     overlap_is_content: bool = False,
-) -> list[tuple[int, bool, int]]:
+) -> tuple[list[tuple[int, bool, int]], bool]:
     """:func:`attribute_text_segments` for text that spans several messages.
 
     Takes ``(text, is_content, msg_idx)`` and returns ``(token_id, is_content,
-    msg_idx)``. Without an :class:`OffsetTokenizer` nothing is marked as content,
-    and the message comes from decoding the tokens. If that doesn't reproduce the
-    text, every token goes to the first message.
+    msg_idx)``, and whether that is known. If not, every token goes to the first
+    message and none is marked as content.
     """
     segments = [segment for segment in segments if segment[0]]
     if not segments:
-        return []
+        return [], True
     text = "".join(segment[0] for segment in segments)
-    offset_tokenizer = _get_offset_tokenizer(tokenizer)
-    if offset_tokenizer is None:
-        token_ids = tokenizer.encode(text, add_special_tokens=False)
-        offsets = _infer_offsets_from_decode(tokenizer, token_ids, text)
-        if offsets is None:
-            first = next((idx for _, _, idx in segments if idx >= 0), -1)
-            return [(token_id, False, first) for token_id in token_ids]
-    else:
-        encoding = offset_tokenizer(
-            text, add_special_tokens=False, return_offsets_mapping=True
-        )
-        token_ids, offsets = encoding["input_ids"], encoding["offset_mapping"]
+    token_ids, offsets = encode_with_offsets(tokenizer, text)
+    if offsets is None:
+        first = next((idx for _, _, idx in segments if idx >= 0), -1)
+        return [(token_id, False, first) for token_id in token_ids], False
 
     spans: list[tuple[int, int, bool, int]] = []
     position = 0
@@ -2214,9 +2198,8 @@ def attribute_message_segments(
         if overlap_is_content:
             touched = (s for s in spans if s[2] and s[0] < end and start < s[1])
             owner = next(touched, owner)
-        is_content = owner[2] and offset_tokenizer is not None
-        out.append((token_id, is_content, owner[3]))
-    return out
+        out.append((token_id, owner[2], owner[3]))
+    return out, True
 
 
 def reject_assistant_in_extension(new_messages: list[Message]) -> bool:

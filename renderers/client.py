@@ -7,15 +7,18 @@ messages → Renderer.render_ids() → token IDs → POST /inference/v1/generate
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import math
+import os
 from collections.abc import Mapping
 from typing import Any, cast
 
 import httpx
+import numpy as np
 from openai import AsyncOpenAI
-
 from renderers.base import (
     Message,
     MultiModalData,
@@ -109,29 +112,95 @@ async def _resolve_max_prompt_len(client: AsyncOpenAI, model: str) -> int | None
         return value
 
 
-def _strip_base64_field(raw: bytes, prefix: bytes) -> tuple[bytes, memoryview | None]:
-    """Splice a large base64 string field out of raw JSON bytes.
-
-    Avoids json-decoding megabytes of base64; the returned memoryview
-    references ``raw`` and is re-inserted into the parsed payload.
-    """
-    data_start = raw.find(prefix)
-    if data_start < 0:
-        return raw, None
-
-    data_start += len(prefix)
-    data_end = raw.index(b'"', data_start)
-    data = memoryview(raw)[data_start:data_end]
-    stripped = raw[:data_start] + raw[data_end:]
-    return stripped, data
+def _strip_base64_fields(raw: bytes, prefix: bytes) -> tuple[bytes, list[memoryview]]:
+    """Remove base64 strings before JSON decoding, retaining views of the bytes."""
+    chunks = []
+    fields = []
+    cursor = 0
+    while (start := raw.find(prefix, cursor)) >= 0:
+        start += len(prefix)
+        end = raw.index(b'"', start)
+        chunks.append(raw[cursor:start])
+        fields.append(memoryview(raw)[start:end])
+        cursor = end
+    if not fields:
+        return raw, fields
+    chunks.append(raw[cursor:])
+    return b"".join(chunks), fields
 
 
 def parse_generate_response(raw: bytes) -> dict[str, Any]:
-    stripped, routed_data = _strip_base64_field(raw, ROUTED_EXPERTS_DATA_PREFIX)
+    stripped, routed_data = _strip_base64_fields(raw, ROUTED_EXPERTS_DATA_PREFIX)
+    stripped, compact_data = _strip_base64_fields(
+        stripped, b'"compact_logprobs":{"data":"'
+    )
     payload: dict[str, Any] = json.loads(stripped)
-    if routed_data is not None:
-        payload["choices"][0]["routed_experts"]["data"] = routed_data
+    for field, buffers in (
+        ("routed_experts", routed_data),
+        ("compact_logprobs", compact_data),
+    ):
+        if buffers:
+            pending = iter(buffers)
+            for choice in payload["choices"]:
+                if (
+                    isinstance(choice.get(field), dict)
+                    and choice[field].get("data") == ""
+                ):
+                    choice[field]["data"] = next(pending)
     return payload
+
+
+def _parse_compact_logprobs(
+    choice: Mapping[str, Any], completion_ids: list[int], score_topk: int
+) -> tuple[list[float], list[tuple[list[int], list[float]]] | None]:
+    packed = choice.get("compact_logprobs")
+    if not isinstance(packed, Mapping) or packed.get("format") != "u32-f32-le-v1":
+        raise MalformedGenerateResponseError("Unsupported compact logprob format")
+    offsets = packed.get("offsets")
+    if (
+        not isinstance(offsets, list)
+        or len(offsets) != len(completion_ids) + 1
+        or any(type(x) is not int or x < 0 for x in offsets)
+        or offsets[0] != 0
+        or any(end <= start for start, end in zip(offsets, offsets[1:]))
+    ):
+        raise MalformedGenerateResponseError("Invalid compact logprob offsets")
+    num_top = packed.get("num_top_logprobs")
+    if type(num_top) is not int or num_top < -1:
+        raise MalformedGenerateResponseError("Invalid compact logprob candidate count")
+    try:
+        raw = base64.b64decode(packed["data"], validate=True)
+    except (KeyError, TypeError, ValueError, binascii.Error) as exc:
+        raise MalformedGenerateResponseError("Invalid compact logprob base64") from exc
+    count = offsets[-1]
+    if len(raw) != count * 8:
+        raise MalformedGenerateResponseError("Invalid compact logprob buffer length")
+    ids = np.frombuffer(raw, dtype="<u4", count=count)
+    values = np.frombuffer(raw, dtype="<f4", count=count, offset=count * 4)
+    if not np.isfinite(values).all() or (values > 0).any():
+        raise MalformedGenerateResponseError("Invalid compact logprob values")
+    sampled = []
+    heads = [] if score_topk else None
+    for token_id, start, end in zip(completion_ids, offsets, offsets[1:]):
+        # FlatLogprobs repeats the sampled token when it also appears in top-k.
+        # dict preserves the same order and last value as vLLM's legacy path.
+        row = dict(zip(ids[start:end].tolist(), values[start:end].tolist()))
+        if token_id not in row or row[token_id] == VLLM_LOGPROB_SENTINEL:
+            raise MalformedGenerateResponseError(
+                "Missing compact sampled-token evidence"
+            )
+        sampled.append(row[token_id])
+        if heads is not None:
+            candidates = list(row.items())[: max(num_top, 1)]
+            head = sorted(candidates, key=lambda item: item[1], reverse=True)[
+                :score_topk
+            ]
+            if len(head) != score_topk:
+                raise MalformedGenerateResponseError(
+                    "Incomplete score-centering top-k logprobs"
+                )
+            heads.append(([item[0] for item in head], [item[1] for item in head]))
+    return sampled, heads
 
 
 def _parse_completion_logprobs(
@@ -186,6 +255,30 @@ def _parse_completion_logprobs(
             )
         completion_logprobs.append(logprob)
     return completion_logprobs
+
+
+def _parse_score_head(
+    choice: Mapping[str, Any], score_topk: int
+) -> list[tuple[list[int], list[float]]]:
+    score_head = []
+    for row in choice["logprobs"]["content"]:
+        head = sorted(
+            row["top_logprobs"], key=lambda item: item["logprob"], reverse=True
+        )[:score_topk]
+        if len(head) != score_topk:
+            raise MalformedGenerateResponseError(
+                "Incomplete score-centering top-k logprobs"
+            )
+        ids = [int(item["token"].removeprefix("token_id:")) for item in head]
+        values = [float(item["logprob"]) for item in head]
+        if len(set(ids)) != len(ids) or not all(
+            math.isfinite(x) and x <= 0 for x in values
+        ):
+            raise MalformedGenerateResponseError(
+                "Invalid score-centering top-k logprobs"
+            )
+        score_head.append((ids, values))
+    return score_head
 
 
 async def generate(
@@ -309,7 +402,14 @@ async def generate(
 
     sp: dict[str, Any] = dict(sampling_params or {})
     sp["stop_token_ids"] = stop_token_ids
-    sp["logprobs"] = 1
+    score_topk = int(os.environ.get("PRL_SCORE_TOPK", "0"))
+    sp["logprobs"] = score_topk + 1 if score_topk else 1
+    compact = bool(score_topk) and os.environ.get("PRL_COMPACT_LOGPROBS", "1") == "1"
+    if compact:
+        sp["extra_args"] = {
+            **(sp.get("extra_args") or {}),
+            "prl_compact_logprobs": True,
+        }
     sp.setdefault("skip_special_tokens", False)
 
     body: dict[str, Any] = {
@@ -365,7 +465,15 @@ async def generate(
             "Engine response must include mm_placeholders when process_multimodal=False."
         )
 
-    completion_logprobs = _parse_completion_logprobs(choice, completion_ids)
+    score_head = None
+    if choice.get("compact_logprobs") is not None:
+        completion_logprobs, score_head = _parse_compact_logprobs(
+            choice, completion_ids, score_topk
+        )
+    else:
+        completion_logprobs = _parse_completion_logprobs(choice, completion_ids)
+    if score_topk and score_head is None:
+        score_head = _parse_score_head(choice, score_topk)
 
     parsed = renderer.parse_response(
         completion_ids,
@@ -401,6 +509,7 @@ async def generate(
         "mm_placeholders": mm_placeholders,
         "completion_ids": list(completion_ids),
         "completion_logprobs": completion_logprobs,
+        "score_head": score_head,
         "content": parsed.content,
         "reasoning_content": parsed.reasoning_content,
         "tool_calls": parsed.tool_calls,

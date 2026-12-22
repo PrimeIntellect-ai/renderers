@@ -41,7 +41,7 @@ from renderers.configs import (
     Nemotron35RendererConfig,
 )
 from renderers.parsing import parse_qwen35
-from renderers.qwen3_vl import _is_image_part
+from renderers.media import is_image_part
 from renderers.stream import TokenRenderer, TokenStream
 
 # ---------------------------------------------------------------------------
@@ -777,7 +777,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
             or (isinstance(item, dict) and item.get("type") in ("text", "input_text"))
         )
         image_parts = [
-            item for item in content if isinstance(item, dict) and _is_image_part(item)
+            item for item in content if isinstance(item, dict) and is_image_part(item)
         ]
         emit_structured_images = "<image>" not in text
         rendered: list[str] = []
@@ -787,7 +787,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
                 rendered.append(item)
             elif not isinstance(item, dict):
                 raise ValueError(f"Unexpected content item: {item}")
-            elif _is_image_part(item):
+            elif is_image_part(item):
                 image_index += 1
                 if emit_structured_images:
                     if len(image_parts) > 1:
@@ -813,7 +813,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
         images: list[dict[str, Any]] = []
         for message in messages:
             content = message.get("content")
-            if isinstance(content, list) and any(map(_is_image_part, content)):
+            if isinstance(content, list) and any(map(is_image_part, content)):
                 text, parts = self._logical_multimodal_content(content)
                 images.extend(parts)
                 message = {**message, "content": text}
@@ -847,7 +847,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
     ) -> RenderedTokens | None:
         has_new_images = any(
             isinstance(message.get("content"), list)
-            and any(_is_image_part(item) for item in message["content"])
+            and any(is_image_part(item) for item in message["content"])
             for message in new_messages
         )
         if has_new_images:

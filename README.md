@@ -167,11 +167,14 @@ The renderers write one token per image or audio clip. The inference engine [pro
 
 ```bash
 uv sync
-uv run pytest -m "not model"   # needs no downloads
-uv run pytest                  # with the real tokenizers
+uv run pytest -m "not model"         # needs no downloads
+uv run pytest -n auto                # with the real tokenizers
+uv run pytest --changed-since main   # only what your changes can affect
 ```
 
-The tests compare the renderers token for token with the official implementations: the model's chat template, or OpenAI's `harmony` for gpt-oss, `tml-renderers` for Inkling and DeepSeek's encoder for V4. For INTELLECT-4, the renderer itself is the reference.
+The tests compare the renderers token for token with the official implementations: the model's chat template, or OpenAI's `harmony` for gpt-oss, `tml-renderers` for Inkling and DeepSeek's encoders for V4 and V4.1. For INTELLECT-4, the renderer itself is the reference.
+
+Every model plays the conversations in [`tests/conversations.py`](tests/conversations.py) with every combination of its options: we render them, parse what the model would have written, and bridge to the next turn. A new model needs one line in [`tests/models.py`](tests/models.py).
 
 ## License
 

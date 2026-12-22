@@ -4,52 +4,46 @@ Only the inference HTTP boundary is replayed. Tokenization, request rendering,
 response parsing, tool dispatch, and continuation all use the production path.
 """
 
-from functools import lru_cache
-
 import pytest
-from parity import TOOLS, models_for
-from replay import assert_evidence, replay_client
 
 from renderers import create_renderer
 from renderers.base import ToolCallParseStatus
 from renderers.client import generate
-from renderers.configs import config_from_name
-from tests.model_assets import load_test_tokenizer as load_tokenizer
+from tests.conversations import TOOLS
+from tests.model_assets import load_test_tokenizer
+from tests.models import MODELS
+from tests.replay import assert_evidence, replay_client
 
-pytestmark = pytest.mark.model
+_MODELS = [
+    model for model in MODELS if model.renderer.startswith(("glm-", "deepseek-v4"))
+]
+
+pytestmark = [
+    pytest.mark.model,
+    pytest.mark.parametrize("model", _MODELS, ids=lambda model: model.name),
+]
 
 
-@lru_cache(maxsize=1)
-def _tokenizer(model):
-    return load_tokenizer(model)
-
-
-@pytest.fixture(
-    params=[
-        case
-        for case in models_for("shared")
-        if case.resolved_renderer.startswith("glm-")
-        or case.resolved_renderer == "deepseek-v4"
-    ],
-    ids=lambda case: case.model,
-)
-def rollout(request):
-    case = request.param
-    tok = _tokenizer(case.model)
-    config = config_from_name(case.resolved_renderer)
-    updates = {"thinking_retention": "all"}
-    if "enable_thinking" in type(config).model_fields:
-        updates["enable_thinking"] = True
-    config = config.model_copy(update=updates)
-    return tok, create_renderer(tok, config), case.model
+@pytest.fixture
+def rollout(model):
+    tokenizer = load_test_tokenizer(model.name)
+    options = {"thinking_retention": "all"}
+    if "enable_thinking" in model.config_class.model_fields:
+        options["enable_thinking"] = True
+    config = model.config_class(**options)
+    return tokenizer, create_renderer(tokenizer, config), model.name
 
 
 def _tool_text(model, city):
     if model.startswith("deepseek"):
+        # V4.1 has other names for the tags, with a space before them.
+        mark, calls = (
+            ("｜DSML｜ ", "calls") if "V4.1" in model else ("｜DSML｜", "tool_calls")
+        )
         return (
-            '<｜DSML｜tool_calls>\n<｜DSML｜invoke name="get_weather">\n'
-            f'<｜DSML｜parameter name="city" string="true">{city}</｜DSML｜parameter>\n'
-            "</｜DSML｜invoke>\n</｜DSML｜tool_calls>"
+            f'<{mark}{calls}>\n<{mark}invoke name="get_weather">\n'
+            f'<{mark}parameter name="city" string="true">{city}</{mark}parameter>\n'
+            f"</{mark}invoke>\n</{mark}{calls}>"
         )
     return (
         "<tool_call>get_weather<arg_key>city</arg_key>"
@@ -254,8 +248,3 @@ async def test_unfinished_reasoning_survives_client_and_controls_bridge(
         close = tok.encode("</think>", add_special_tokens=False)
         assert bridge.token_ids[len(prefix) : len(prefix) + len(close)] == close
         assert not any(bridge.sampled_mask[len(prefix) :])
-
-
-def teardown_module():
-    """Release model resources when this module finishes, not at process exit."""
-    _tokenizer.cache_clear()

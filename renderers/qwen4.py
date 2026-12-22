@@ -42,7 +42,7 @@ from renderers.base import (
 )
 from renderers.configs import Qwen4RendererConfig
 from renderers.parsing import parse_qwen4
-from renderers.qwen3_vl import IMAGE_TYPES
+from renderers.media import IMAGE_TYPES
 from renderers.reasoning import prompt_ends_in_reasoning, scan_reasoning
 from renderers.stream import TokenRenderer, TokenStream
 

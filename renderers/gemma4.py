@@ -44,10 +44,7 @@ from renderers.base import (
 )
 
 from renderers.configs import Gemma4RendererConfig
-from renderers.qwen3_vl import (
-    _is_image_part,
-    _is_video_part,
-)
+from renderers.media import is_image_part, is_video_part
 from renderers.stream import BufferedTokenStream, TokenRenderer
 
 _ESCAPE = '<|"|>'
@@ -448,14 +445,14 @@ class Gemma4Renderer(TokenRenderer):
             # ``text: None`` to every image part, so a key-presence check on
             # ``text`` would swallow images and skip token expansion.
             part = dict(item)
-            if _is_image_part(part):
+            if is_image_part(part):
                 self._emit_image(
                     em,
                     part,
                     assistant_body=is_assistant,
                 )
                 has_content = True
-            elif _is_video_part(part) or part.get("type") in (
+            elif is_video_part(part) or part.get("type") in (
                 "audio",
                 "input_audio",
             ):
@@ -497,9 +494,9 @@ class Gemma4Renderer(TokenRenderer):
                 # Media before text, for the same schema-unification reason
                 # as ``_emit_content``.
                 part = dict(raw_part)
-                if _is_image_part(part):
+                if is_image_part(part):
                     media.append(part)
-                elif _is_video_part(part) or part.get("type") in (
+                elif is_video_part(part) or part.get("type") in (
                     "audio",
                     "input_audio",
                 ):
@@ -600,8 +597,8 @@ class Gemma4Renderer(TokenRenderer):
                         if (
                             not part
                             or "text" not in part
-                            or _is_image_part(part)
-                            or _is_video_part(part)
+                            or is_image_part(part)
+                            or is_video_part(part)
                         ):
                             raise ValueError(
                                 "Gemma 4 system content lists may contain text parts only."

@@ -1,96 +1,89 @@
-"""MiniMax M2 template cases that the shared suites do not cover."""
+"""MiniMax M2: structured tool results, the persona, and calls in XML."""
 
 import pytest
 
 from renderers import MiniMaxM2RendererConfig, create_renderer
-from renderers.base import load_tokenizer
-from tests.reference_rendering import _render_hugging_face
+from renderers.base import ToolCallParseStatus as Status
+from tests.model_assets import load_test_tokenizer, parse_text
+from tests.reference import render_reference
 
 pytestmark = pytest.mark.model
 
 MODEL = "MiniMaxAI/MiniMax-M2.5"
 USER = {"role": "user", "content": "Hi"}
-CALL = {
-    "role": "assistant",
-    "content": "",
-    "reasoning_content": "Look it up.",
-    "tool_calls": [
-        {
-            "id": "call_0",
-            "type": "function",
-            "function": {"name": "search", "arguments": {"q": "x"}},
-        }
-    ],
-}
+STRINGS = {"type": "object", "properties": {k: {"type": "string"} for k in "ab"}}
+TOOLS = [{"name": "f", "description": "d", "parameters": STRINGS}]
 
 
-@pytest.fixture(scope="module")
-def tokenizer():
-    return load_tokenizer(MODEL)
+def _parse(body: str):
+    text = f"</think>\n\n<minimax:tool_call>\n{body}\n</minimax:tool_call>"
+    calls = parse_text(MODEL, text, TOOLS).tool_calls
+    return [(c.name, c.arguments, c.status) for c in calls]
 
 
-@pytest.mark.parametrize(
-    "messages",
-    [
-        [USER, {k: v for k, v in CALL.items() if k != "content"}],
-        [{"role": "system", "content": None}, USER],
-        [USER, {"role": "assistant", "content": "\nAnswer"}],
-        [
-            USER,
-            {
-                "role": "assistant",
-                "content": "<think>a</think>b<think>c</think>d",
-            },
-        ],
-        [USER, CALL, {"role": "tool", "content": [{"output": "A"}, {"output": "B"}]}],
-        [
-            USER,
-            CALL,
-            {"role": "tool", "content": [{"type": "text", "text": "A"}]},
-            {"role": "tool", "content": "B"},
-        ],
-    ],
-    ids=[
-        "missing-content",
-        "null-system",
-        "leading-newline",
-        "two-think-blocks",
-        "tool-outputs",
-        "tool-text-part",
-    ],
-)
-def test_matches_template(tokenizer, messages):
-    renderer = create_renderer(tokenizer)
-    assert renderer.render_ids(messages) == _render_hugging_face(tokenizer, messages)
+def test_outputs_of_a_tool_result():
+    tokenizer = load_test_tokenizer(MODEL)
+    call = {"type": "function", "function": {"name": "f", "arguments": {"a": "x"}}}
+    messages = [
+        USER,
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "content": [{"output": "A"}, {"output": "B"}]},
+    ]
+    expected = render_reference(tokenizer, messages)
+    assert create_renderer(tokenizer).render_ids(messages) == expected
 
 
-def test_prefilled_think_is_not_sampled(tokenizer):
-    renderer = create_renderer(tokenizer)
-    prompt = renderer.render_ids([USER], add_generation_prompt=True)
-    rendered = renderer.render([USER, CALL])
-    assert rendered.token_ids[: len(prompt)] == prompt
-    assert not any(rendered.sampled_mask[: len(prompt)])
-    assert rendered.sampled_mask[len(prompt)]
-
-
-def test_bridge_drops_a_late_system_message_like_the_template(tokenizer):
-    renderer = create_renderer(tokenizer)
-    new = [{"role": "tool", "content": "A"}, {"role": "system", "content": "late"}]
-    prompt = renderer.render_ids([USER], add_generation_prompt=True)
-    # The template's newline after the stop token is not part of the completion.
-    completion = renderer.render_ids([USER, CALL])[len(prompt) : -1]
-    bridged = renderer.bridge_to_next_turn(prompt, completion, new)
-    assert bridged is not None
-    assert bridged.token_ids == _render_hugging_face(
-        tokenizer, [USER, CALL, *new], add_generation_prompt=True
-    )
-
-
-def test_model_identity_overrides_the_checkpoint_persona():
-    renderer = create_renderer(
-        load_tokenizer("MiniMaxAI/MiniMax-M2"),
-        MiniMaxM2RendererConfig(model_identity="You are Max."),
-    )
-    text = renderer._tokenizer.decode(renderer.render_ids([USER]))
+def test_model_identity_replaces_the_persona_of_the_template():
+    tokenizer = load_test_tokenizer("MiniMaxAI/MiniMax-M2")
+    config = MiniMaxM2RendererConfig(model_identity="You are Max.")
+    text = tokenizer.decode(create_renderer(tokenizer, config).render_ids([USER]))
     assert "You are Max." in text
     assert "Knowledge cutoff" not in text
+
+
+def test_unclosed_parameter_keeps_the_next_one():
+    assert _parse(
+        '<invoke name="f">\n<parameter name="a">x\n<parameter name="b">y</parameter>\n'
+        "</invoke>"
+    ) == [("f", {"a": "x", "b": "y"}, Status.OK)]
+
+
+def test_unclosed_last_parameter_is_kept():
+    assert _parse(
+        '<invoke name="f">\n<parameter name="a">x</parameter>\n'
+        '<parameter name="b">y</invoke>'
+    ) == [("f", {"a": "x", "b": "y"}, Status.OK)]
+
+
+def test_unclosed_invoke_is_reported():
+    call = '<invoke name="f">\n<parameter name="a">x</parameter>\n'
+    assert _parse(f"{call}</invoke>\n{call}") == [
+        ("f", {"a": "x"}, Status.OK),
+        ("f", {"a": "x"}, Status.UNCLOSED_BLOCK),
+    ]
+    assert _parse(f"{call}{call}</invoke>\n") == [
+        ("f", {"a": "x"}, Status.UNCLOSED_BLOCK),
+        ("f", {"a": "x"}, Status.OK),
+    ]
+
+
+@pytest.mark.parametrize("quote", ["'", ""])
+def test_names_in_other_quotes(quote):
+    call = '<invoke name="f">\n<parameter name="a">say "x"</parameter>\n</invoke>'
+    call = call.replace('"f"', f"{quote}f{quote}").replace('"a"', f"{quote}a{quote}")
+    assert _parse(call) == [("f", {"a": 'say "x"'}, Status.OK)]
+
+
+@pytest.mark.parametrize("name", ['"f" x="1"', "f x=1", "\"f'", '"f', 'f"'])
+def test_rejects_a_broken_name(name):
+    [(found, _, status)] = _parse(f"<invoke name={name}>\n</invoke>")
+    assert (found, status) == (None, Status.MALFORMED_STRUCTURE)
+
+
+@pytest.mark.parametrize("name", ['"f" ', "f ", "'f' "])
+def test_allows_a_space_after_the_name(name):
+    assert _parse(f"<invoke name={name}>\n</invoke>") == [("f", {}, Status.OK)]
+
+
+def test_checks_the_name():
+    assert _parse('<invoke name="g">\n</invoke>') == [("g", {}, Status.UNKNOWN_TOOL)]

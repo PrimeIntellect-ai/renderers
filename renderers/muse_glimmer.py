@@ -54,7 +54,7 @@ from renderers.base import (
     name_and_arguments,
 )
 from renderers.configs import MuseGlimmerRendererConfig
-from renderers.qwen3_vl import IMAGE_TYPES
+from renderers.media import IMAGE_TYPES
 from renderers.stream import TokenRenderer
 
 _UNSUPPORTED_MEDIA_TYPES = ("video", "video_url", "audio", "audio_url", "input_audio")

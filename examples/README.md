@@ -83,8 +83,3 @@ wait
 
 Each script runs `Qwen/Qwen3.5-4B` with `enable_thinking=True` and `False`, then
 `openai/gpt-oss-20b`.
-
-## Multimodal Note
-
-Renderers are text-only today. For image/video demos, use the backend's message
-or prompt path until renderers grow multimodal placeholder support.

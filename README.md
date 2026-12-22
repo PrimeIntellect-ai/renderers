@@ -1,292 +1,139 @@
 # renderers
 
-Programmable chat templates for LLM training and inference. A renderer turns a model's chat template into a Python object that can render messages → token ids, parse completion ids → structured assistant messages, and extend a multi-turn rollout without re-rendering model-sampled history.
+`renderers` turns chat messages into the token IDs a model expects, and the tokens it samples back into messages. It covers text, images, audio, reasoning and tool calls for the models [listed below](#supported-models).
 
-Standalone on PyPI, and portable across training and inference stacks (transformers, vLLM, SGLang, Tinker). Initially developed for RL training with [verifiers](https://github.com/PrimeIntellect-ai/verifiers) and `prime-rl` at Prime Intellect.
+It is made for training on what a model sampled. A chat template only turns messages into text. To continue a conversation with one, you have to parse the sampled turn into a message and render it again, and the result often isn't what the model sampled:
+
+- The model writes `false`, the parser returns Python's `False`, and the template prints `False`.
+- The same text becomes other tokens when its neighbors change, such as `json` + `p` + `enderer` and `jsonp` + `enderer`.
+- The template leaves out an empty tag that the model wrote.
+
+A renderer adds each new turn to the tokens so far, so sampled tokens never change. With Qwen3.5-35B-A3B on mini-swe-agent-plus, rendering everything again broke the sequence 32 times in 64 rollouts. With renderers it never broke.
 
 ## Install
 
 ```bash
-uv add renderers
+uv add renderers                   # text, with your own tokenizer object
+uv add 'renderers[transformers]'   # also loads tokenizers from Hugging Face
+uv add 'renderers[multimodal]'     # also processes images and audio
 ```
 
-The base install supports text renderers with a bring-your-own tokenizer. Add
-the Hugging Face integration for the tokenizer-loading helpers, or the complete
-media stack for image/audio rendering:
+Some image processors need `torchvision` as well.
 
-```bash
-uv add 'renderers[transformers]'
-uv add 'renderers[multimodal]'
-```
-
-A BYO tokenizer must expose `encode`, `decode`, `convert_tokens_to_ids`, and
-token IDs such as `eos_token_id`. Character offsets are optional: tokenizers
-supporting `return_offsets_mapping=True` also receive precise per-token
-`is_content` attribution; without offsets, renderers return `is_content=[]`.
-This includes text-only Inkling training: `InklingRenderer` loads its
-Transformers processor only when image or audio content is actually rendered.
-
-## At a glance
+## Usage
 
 ```python
 from renderers import create_renderer
 from renderers.base import load_tokenizer
 
-tok = load_tokenizer("Qwen/Qwen3-8B")              # renderers[transformers]
-r = create_renderer(tok)                            # → Qwen3Renderer (auto-resolved)
+tokenizer = load_tokenizer("Qwen/Qwen3-8B")
+renderer = create_renderer(tokenizer)  # chosen by the model's name
 
-prompt_ids = r.render_ids(
-    [{"role": "user", "content": "hi"}],
-    add_generation_prompt=True,
-)
-# Feed prompt_ids to a Token-In, Token-Out endpoint.
-# It returns completion_ids sampled by the model.
+messages = [{"role": "user", "content": "What is 1234 + 4321?"}]
+prompt_ids = renderer.render_ids(messages, tools=tools, add_generation_prompt=True)
 
-parsed = r.parse_response(completion_ids, prompt_ids=prompt_ids)
-# ParsedResponse(content=..., reasoning_content=..., tool_calls=...)
-```
+# Any engine that takes and returns token IDs.
+completion_ids = sample(prompt_ids, stop_token_ids=renderer.get_stop_token_ids())
 
-Pass the exact sampling `prompt_ids` into `parse_response` to identify reasoning
-opened by the generation prompt. Without its closing marker, the sampled text
-stays in `reasoning_content`, with empty `content` and no executable tool calls,
-even if the engine reports `stop`. This applies to every supported reasoning
-format, including Harmony analysis and Gemma's post-tool thought channel.
-Omitting `prompt_ids`, passing `None`, and passing `[]` all parse the completion
-as self-contained: reasoning needs its own initial opener or channel header.
-Generation settings never supply missing parsing context. If the prompt supplied
-the opener, pass that prompt; `generate` does this automatically.
+parsed = renderer.parse_response(completion_ids, tools=tools, prompt_ids=prompt_ids)
+parsed.content, parsed.reasoning_content, parsed.tool_calls
 
-Where vLLM 0.26's parser does the same, the format's atomic tool-call opener
-also ends reasoning that has no closing marker: Qwen3 / Qwen3-VL / Qwen3.5+,
-Prime-Qwen3, Nemotron-3, GLM, MiniMax-M2, DeepSeek-V4, Kimi-K2 / K2.5, Gemma 4,
-and Inkling. The call parses normally, and `bridge_to_next_turn` extends it
-without inserting a close. A closing marker later in the completion still wins:
-tool markup before it stays reasoning. Inkling ends thinking and tool segments
-with the same `<|end_message|>`, so there the first opener decides.
-
-For reasoning-first formats, only an initial `<think>` (after any assistant
-header) or reasoning already opened in the prompt starts reasoning. After its
-first closing marker, the rest is content. Later think markers remain literal
-content: `Before<think>example</think>After` is entirely content. Harmony,
-Gemma, and Inkling follow their explicit channel or message-segment grammar.
-
-`ParsedResponse.reasoning_complete` is `False` while a reasoning channel is open,
-`True` when it is closed (or the format has no reasoning channel), and `None` when
-its state cannot be determined. It does not certify tool syntax, normal engine
-termination, nonempty final output, or task success. The generate client forwards
-this narrow signal and passes prompt context automatically. Custom renderers used
-with `generate` should accept `parse_response(..., tools=None, prompt_ids=None)`;
-formats that do not need prompt context can ignore it.
-
-Summary consumers should require normal termination (`finish_reason="stop"`),
-nonempty final content, and no tool calls. A length-limited final answer remains
-truncated even when its reasoning channel is closed. Keep rejected attempts in
-usage/training accounting, and replace conversation history only after acceptance.
-
-For the next turn, extend the previous sampled stream instead of re-rendering history:
-
-```python
-next_prompt_ids = r.bridge_to_next_turn(
-    previous_prompt_ids=prompt_ids,
-    previous_completion_ids=completion_ids,
-    new_messages=[{"role": "tool", "content": "..."}],
+# Add the next turn. The result starts with exactly prompt_ids + completion_ids.
+new_messages = [{"role": "tool", "content": "5555"}]
+bridged = renderer.bridge_to_next_turn(
+    prompt_ids, completion_ids, new_messages, tools=tools
 )
 ```
 
-Hand-coded renderers ship for `qwen3`, `qwen3-instruct-2507`, `qwen3-thinking-2507`, `qwen3-vl`, `qwen3.5`, `qwen3.6`, `qwen3.8`, `gemma4`, `glm-5`, `glm-5.1`, `glm-5.3`, `glm-5.3-flash`, `glm-4.5`, `minimax-m2`, `deepseek-v3`, `deepseek-r1`, `deepseek-r1-0528`, `deepseek-v4` (V4 Flash 0731), `kimi-k2`, `kimi-k2.5` / `kimi-k2.6`, `laguna-xs.2`, `laguna-xs-2.1`, `laguna-s-2.1`, `laguna-m.1`, `nemotron-3`, `nemotron-3-ultra`, `nemotron-3.5`, `llama-3`, `gpt-oss`, `muse-glimmer`, `hy3`, `intellect-4`, `inkling` / `inkling-small`, `inkling-2` (Inkling 2 Small / Mini, text only), and `prime-qwen3`. There is no generic fallback: `create_renderer` raises for any other model unless you pass a renderer config. `qwen3-vl`, `qwen3.5`, `qwen3.6`, `qwen3.8`, `gemma4`, `glm-5.3-flash`, `muse-glimmer`, `kimi-k2.5` / `kimi-k2.6`, and the Inkling checkpoints are multimodal (Inkling handles both image **and** audio; `glm-5.3-flash` and `muse-glimmer` render images only with `process_multimodal=False`).
+`bridge_to_next_turn` returns `None` when it can't extend the tokens safely. Render the whole conversation again in that case.
 
-## API
+A tool call that the model wrote incorrectly is still listed in `tool_calls`. Only execute calls with the status `ToolCallParseStatus.OK`.
+
+- [Rollouts](docs/rollouts.md): the rules for parsing and for extending a conversation
+- [Examples](examples/README.md): complete loops for vLLM, SGLang, Transformers and Tinker
+- `renderers.client.generate` does one turn against a vLLM server, from messages to the parsed response
+
+## Training data
+
+`build_training_sample` renders a finished conversation with a loss mask. By default, the mask covers the tokens that the model would sample itself:
 
 ```python
-class Renderer(Protocol):
-    @property
-    def is_prefix_stable(self) -> bool: ...
-    def render(messages, *, tools=None, add_generation_prompt=False) -> RenderedTokens: ...
-    def render_ids(messages, *, tools=None, add_generation_prompt=False) -> list[int]: ...
-    def parse_response(token_ids) -> ParsedResponse: ...
-    def get_stop_token_ids() -> list[int]: ...
-    def bridge_to_next_turn(prev_prompt_ids, prev_completion_ids, new_messages, *, tools=None) -> list[int] | None: ...
+from renderers import build_training_sample
+
+sample = build_training_sample(renderer, messages, tools=tools)
+sample.token_ids, sample.loss_mask
 ```
 
-- `RenderedTokens` carries `token_ids` **and** `message_indices` — one entry per token attributing each to its owning message (`-1` for structural scaffolding). Sampled closing markers belong to their assistant, including GLM markers emitted at the next user/tool boundary; user/tool bodies keep their own ownership.
-- `build_training_sample(..., message_loss_mask=[0, 0, 0, 1])` keeps all messages as context but restricts loss to selected messages. Supply one boolean or integer `0`/`1` per message, or `None` for the normal mask. Excluding an assistant also excludes its closing token. Selection never enables targets disabled by the existing role/content settings or changes token IDs.
-- `ParsedResponse` is `(content, reasoning_content, tool_calls)`. It scans token ids for special-token boundaries (e.g. id `151657` for `<tool_call>` on Qwen3) — a literal `"<tool_call>"` in user content tokenizes to ordinary text ids and never matches.
-- Round-trip: rendering `[user, assistant(content, reasoning, tool_calls)]`, slicing the assistant completion, and feeding it through `parse_response` returns an equivalent structured message. Tested per-renderer in `tests/test_roundtrip.py`.
+`renderer.render` returns the details behind it, with one entry for each token:
 
-### Prefix stability
+| Field | Meaning |
+| --- | --- |
+| `token_ids` | The tokens |
+| `message_indices` | The message a token belongs to, or `-1` |
+| `sampled_mask` | Whether the model samples this token, or the template adds it |
+| `is_content` | Whether the token comes from a message, or from the template around it |
 
-`renderer.is_prefix_stable` describes the constructed renderer after config and
-`chat_template_kwargs` resolution. A `True` value guarantees that full renders
-of assistant-terminated conversations stay token prefixes when more
-user/tool/assistant messages are appended, with a fixed system/developer
-preamble, tools, and `add_generation_prompt=False`. `False` means this is not
-guaranteed.
+`is_content` needs a tokenizer that reports character offsets. Without them it is empty.
 
-The flag follows the template's emit rules, independently of the
-`thinking_retention` bridge override. For example, GLM-5 with
-`clear_thinking=False` is stable, while the default strips earlier reasoning.
-Disabling thinking generation alone does not guarantee stability for datasets
-that already contain reasoning. Other causes include GPT-OSS's final-turn
-terminator and Nemotron's moving effort hint. DeepSeek V4 reports `False`
-because its task/continuation message controls can rewrite the prefix.
+## Options
 
-SFT consumers can use this flag to warn that a single full-conversation render
-may omit earlier reasoning. `build_training_sample` still returns one sample
-per conversation, without expanding it into one sample per assistant turn.
-The guarantee assumes unchanged message contents and deterministic tokenization
-and media preprocessing. Stability does not guarantee that the template emits
-every input field (some always omit reasoning), or that rendering reproduces sampled tokens. Continue
-using `bridge_to_next_turn` for sampled trajectories. Custom renderers should
-expose the same property; consumers supporting older/custom implementations
-can conservatively use `getattr(renderer, "is_prefix_stable", False)`.
-
-### `bridge_to_next_turn` (the core contract)
-
-Given `(prev_prompt_ids, prev_completion_ids)` and new environment messages, return ids for the next turn's prompt such that the result starts with `prev_prompt_ids + prev_completion_ids` byte-for-byte and continues with the new messages plus the next assistant opener. If that cannot be proven safe, return `None` and the caller falls back to a full render.
-
-Each hand-coded bridge:
-1. Checks the previous turn's reasoning state. If reasoning is unfinished and no stop was sampled, append its closing marker as non-loss prompt context before the canonical turn close. If a stop was already sampled inside reasoning, return `None`: inserting a close before it would violate the exact-prefix contract. Parsing never repairs the sampled output.
-2. Anchors at the previous turn's canonical close token. On clean stops it's already in `prev_completion_ids`. On truncation, the renderer synthesizes the close as non-loss prompt context.
-3. Refuses assistant content in `new_messages` — re-rendering sampled tokens would replace them with canonical template bytes.
-4. Renders only the new messages in the framing the model family expects.
-
-### Picking a renderer
+Each renderer has a config with the options of its chat template:
 
 ```python
-r = create_renderer(tok)                # AutoRendererConfig is the implicit default
-```
+from renderers import GLM5RendererConfig, create_renderer
 
-Auto-detect matches `tokenizer.name_or_path` against `MODEL_RENDERER_MAP` by **exact match**. Prefix matching is intentionally off — same architecture can ship different chat templates (base vs instruct, fine-tune renames). Any other name raises. A fine-tune that keeps its base model's template passes that renderer's config (e.g. `Qwen3RendererConfig()`); one with its own template needs a [custom renderer](#custom-renderers).
-
-## Why use a renderer
-
-For RL the trainer must see the exact token ids the sampler saw. The standard alternative — let the inference engine apply the chat template, parse tool calls, parse reasoning, and re-render full history every turn — silently breaks token identity. These are the failure modes a renderer's `bridge_to_next_turn` sidesteps by never re-rendering prior turns:
-
-- **Boolean round-trip.** Engine emits `false`; client parses to Python `bool(False)`; `apply_chat_template` re-renders via `str(False)` → `"False"`. Capital F. Reproducible on Qwen3.5-35B-A3B + mini-swe-agent-plus at ~50% break rate per rollout.
-- **BPE retokenization drift.** The same substring tokenizes differently depending on neighbouring bytes. `json` + `p` + `enderer` (3 tokens) vs `jsonp` + `enderer` (2 tokens) when whitespace shifts by one character. Every subsequent token is shifted from there on.
-- **Tool-call XML drift.** The engine emits a no-arg call with a stylistic empty `</parameter>`; the Jinja re-render of the reconstructed dict drops it. Extension property broken at every such call.
-- **Max-seq-len truncation zeroing the anchor.** Client-side `max_seq_len` enforcement zeros `completion_ids` when `prompt_len > max_seq_len`. The bridge anchor is empty, falling back to full re-render — triggering every mode above.
-- **Scaffold-level history rewriting.** Some agent scaffolds (e.g. opencode's `experimental_repairToolCall`) rewrite tool calls before sending them back as history. The next turn's prompt contains a tool call the model never emitted. *A renderer cannot fix this — the drift happens before rendering.*
-
-Empirical delta on Qwen3.5-35B-A3B + mini-swe-agent-plus, step 0:
-
-| client path                            | breaks | training samples from 64 rollouts |
-| -------------------------------------- | ------ | --------------------------------- |
-| `apply_chat_template` (full re-render) | 32     | 77                                |
-| renderers `bridge_to_next_turn`        | 0      | 64                                |
-
-Each break fragments a rollout into multiple training samples — every fragment re-encodes its prefix, inflating compute roughly linearly with the number of breaks.
-
-## Typed renderer configs
-
-Each renderer accepts a typed pydantic config at construction. Some fields mirror chat-template kwargs; others configure renderer-only behavior such as image caching, parsers, or Harmony preamble construction. `create_renderer` takes one positional `config` argument and an optional keyword-only `chat_template_kwargs` mapping:
-
-```python
-from renderers import (
-    create_renderer,
-    AutoRendererConfig,
-    Qwen3RendererConfig,
-    GLM5RendererConfig,
-)
-
-# Auto-resolve renderer from the tokenizer's model name.
-renderer = create_renderer(tokenizer)
-renderer = create_renderer(tokenizer, AutoRendererConfig(thinking_retention="all"))
-renderer = create_renderer(
-    tokenizer,
-    chat_template_kwargs={"enable_thinking": False},
-)
-
-# Explicit choice — use the renderer-specific fields it exposes.
-renderer = create_renderer(tokenizer, Qwen3RendererConfig(enable_thinking=False))
 renderer = create_renderer(tokenizer, GLM5RendererConfig(clear_thinking=False))
+renderer = create_renderer(tokenizer, chat_template_kwargs={"clear_thinking": False})
 ```
 
-Discriminated union: every per-renderer config is a variant of `RendererConfig`, dispatched on the `name` field. Bogus combinations (e.g. `add_vision_id` under `name="qwen3"`) error at construction with a `pydantic.ValidationError`. Downstream pydantic configs (prime-rl orchestrator, verifiers `ClientConfig`) hold a single field typed as `RendererConfig` and inherit the same strict-per-variant validation.
+[Renderer config](docs/renderer-config.md) lists all of them.
 
-When `chat_template_kwargs` is passed with `config=None` / `AutoRendererConfig`, renderers first resolves the concrete renderer from the model name, then validates each key against that renderer's explicit template-kwarg allowlist. Renderer-only fields such as `image_cache_max` must be passed through the typed config instead.
+## Supported models
 
-One shared behaviour flag lives on typed renderer configs: `thinking_retention`, an optional bridge-policy override. Leave it unset to derive bridge behaviour from the chat template and its renderer-exposed kwargs.
+| Models | Renderer | Media |
+| --- | --- | --- |
+| Qwen3 | `qwen3` | |
+| Qwen3 2507, Qwen3-Next | `qwen3-instruct-2507`, `qwen3-thinking-2507` | |
+| Qwen3-VL | `qwen3-vl` | images |
+| Qwen3.5, 3.6, 3.8 | `qwen3.5`, `qwen3.6`, `qwen3.8` | images |
+| Qwen4 | `qwen4` | images |
+| GLM-4.5-Air | `glm-4.5` | |
+| GLM-4.7-Flash, GLM-5, 5.1, 5.3 | `glm-5`, `glm-5.1`, `glm-5.3` | |
+| GLM-5.3-Flash | `glm-5.3-flash` | images\* |
+| DeepSeek V3, R1, R1-0528 | `deepseek-v3`, `deepseek-r1`, `deepseek-r1-0528` | |
+| DeepSeek V4 Flash 0731, V4.1 Flash\*\* | `deepseek-v4`, `deepseek-v4.1` | |
+| Kimi K2 | `kimi-k2` | |
+| Kimi K2.5, K2.6 | `kimi-k2.5` | images |
+| MiniMax M2, M2.1, M2.5 | `minimax-m2` | |
+| Gemma 4 | `gemma4` | images |
+| gpt-oss | `gpt-oss` | |
+| Llama 3.2 | `llama-3` | |
+| Nemotron 3 Nano, Super, Ultra | `nemotron-3`, `nemotron-3-ultra` | |
+| Nemotron 3.5 Lightning, Super EA | `nemotron-3.5` | images (Super EA) |
+| Laguna XS.2, M.1, XS-2.1, S-2.1 | `laguna-xs.2`, `laguna-m.1`, `laguna-xs-2.1`, `laguna-s-2.1` | |
+| Hy3 | `hy3` | |
+| Muse Glimmer | `muse-glimmer` | images\* |
+| Inkling, Inkling Small | `inkling` | images, audio |
+| Inkling 2 Small, Mini | `inkling-2` | |
+| INTELLECT-4 | `intellect-4` | |
+| Prime Intellect's Qwen3 0.6B, 1.7B | `prime-qwen3` | |
 
-- `thinking_retention=None` (default) — derive from the chat template / renderer kwargs.
-- `thinking_retention="tool_cycle"` — bridge within the in-flight tool cycle; a new user query falls back to a full re-render.
-- `thinking_retention="all"` — bridge across user-query boundaries when the bridge is otherwise structurally valid.
+\* One placeholder per image. The inference engine has to process the images itself.
 
-Generic `thinking_retention` does **not** change full `render()` output: a full re-render always follows the Python chat-template implementation. Only real template knobs can change full-render thinking behaviour. GLM-5 `clear_thinking=False`, Nemotron-3 `truncate_history_thinking=False`, Qwen3.6 `preserve_thinking=True`, and GPT-OSS `auto_drop_analysis=False` all imply bridge policy `"all"`; no-thinking generation knobs also imply `"all"` when `thinking_retention` is unset. Setting a direct keep/drop template knob and a contradictory `thinking_retention` raises at config-load. The full per-renderer mapping lives in [`docs/renderer-config.md`](docs/renderer-config.md).
+\*\* Not chosen by name: pass `DeepSeekV41RendererConfig()`.
 
-## Custom renderers
+`create_renderer` raises an error for an unknown model, since a wrong template would corrupt prompts without any other sign. If your fine-tune uses the template of a supported model, pass that renderer's config. Otherwise, [write your own renderer](docs/custom-renderers.md).
 
-A renderer can live outside this package. Point a `custom` config at the class with `import_path`, as `my_module.Class` or `path/to/file.py:Class`; relative file paths resolve against the working directory. The class sets `config_class` to its own `BaseRendererConfig` subclass, which validates every other field of the config and supplies its `chat_template_kwargs` allowlist. For example, a GLM-5.3 renderer whose generation prompt prefills an empty think block, so the model starts at the answer:
-
-```python
-from typing import Literal
-
-from renderers.configs import GLM53RendererConfig
-from renderers.glm5 import GLM53Renderer
-
-
-class NoThinkingGLM53Config(GLM53RendererConfig):
-    name: Literal["glm-5.3-no-thinking"] = "glm-5.3-no-thinking"
-
-
-class NoThinkingGLM53Renderer(GLM53Renderer):
-    config_class = NoThinkingGLM53Config
-
-    def _emit_generation_prompt(self, emit_special) -> None:
-        emit_special(self._assistant, -1, is_sampled=False, is_content=False)
-        emit_special(self._think, -1, is_sampled=False, is_content=False)
-        emit_special(self._think_end, -1, is_sampled=False, is_content=False)
-```
-
-```python
-from renderers import CustomRendererConfig, create_renderer
-
-config = CustomRendererConfig(
-    import_path="my_renderers.glm53_no_thinking.NoThinkingGLM53Renderer",
-    clear_thinking=True,
-)
-renderer = create_renderer(tokenizer, config)
-```
-
-Downstream TOML configs select it the same way, with `name = "custom"` and an `import_path`.
-
-## Roadmap
-
-- **VLM expansion.** `ImagePart` support exists for Qwen3-VL, Qwen3.5-family, Gemma 4, and Kimi K2.5 / K2.6 multimodal templates. Install `renderers[multimodal]` for Pillow and the Hugging Face processors. Remaining work: audio/video support, broader VLM coverage, and more RL validation. Gemma 4 image preprocessing requires a Transformers release that provides `Gemma4Processor`.
-- **Patched chat templates.** Some shipped templates re-tokenize history or normalize JSON in ways that break token identity. Plan: a `use_patched` opt-in per renderer that renders the same surface form while avoiding known-bad patterns. (Auto-stripping thinking from past turns is *not* one of these — that's intended template behaviour the renderer reproduces; use `thinking_retention` to override it.)
-
-## Testing
+## Tests
 
 ```bash
-uv sync --group dev
-uv run pytest
+uv sync
+uv run pytest -m "not model"   # needs no downloads
+uv run pytest                  # with the real tokenizers
 ```
 
-Round-trip parity (render → parse → original) and token-level parity against each model's independent reference encoder are tested per renderer. Most references use `apply_chat_template`; DeepSeek V4 uses its shipped Python encoder, and GPT-OSS uses Harmony.
-
-Prefix-stability audit witnesses live in
-[`tests/fixtures/prefix_stability.json`](tests/fixtures/prefix_stability.json).
-Each case records a renderer/config, a conversation ending in an assistant,
-messages to append, and the reason the original tokens stop being a prefix.
-Shared scenarios keep the corpus small; paired stable settings guard the
-configuration switches.
-
-This audit is opt-in and is not collected by the regular test suite or CI.
-Run it manually when changing renderer emission rules or the stability
-classification:
-
-```bash
-uv run pytest tests/audit_prefix_stability.py -q
-```
-
-The tests render both inputs and compare the original token IDs with the
-same-length prefix of the extended render. They print the first differing
-tokens and a decoded text diff on failure. These are executable witnesses,
-not snapshots of token IDs that could pass without exercising the renderer.
-Add a named case for each new instability mechanism or configuration branch.
-A witness disproves stability; finite positive controls do not prove stability
-for every possible conversation or third-party tokenizer/processor.
+The tests compare the renderers token for token with the official implementations: the model's chat template, or OpenAI's `harmony` for gpt-oss, `tml-renderers` for Inkling and DeepSeek's encoder for V4. For INTELLECT-4, the renderer itself is the reference.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+[Apache 2.0](LICENSE)

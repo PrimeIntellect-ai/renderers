@@ -33,6 +33,7 @@ product in `tests/test_parity.py`.
 | Qwen3.5 | `Qwen35RendererConfig` | `enable_thinking`, `add_vision_id` | `image_cache_max` |
 | Qwen3.6 | `Qwen36RendererConfig` | `enable_thinking`, `add_vision_id`, `preserve_thinking` | `image_cache_max` |
 | Qwen3.8 | `Qwen38RendererConfig` | `enable_thinking`, `add_vision_id`, `preserve_thinking`, `reasoning_effort` | `image_cache_max` |
+| Qwen4 | `Qwen4RendererConfig` | `enable_thinking`, `preserve_thinking`, `reasoning_effort` | `image_cache_max` |
 | Qwen3-VL | `Qwen3VLRendererConfig` | `add_vision_id` | `image_cache_max` |
 | Gemma 4 | `Gemma4RendererConfig` | `enable_thinking`, `preserve_thinking` | `image_cache_max` |
 | GLM-5 / 5.1 | `GLM5RendererConfig` / `GLM51RendererConfig` | `enable_thinking`, `clear_thinking` | - |
@@ -56,7 +57,8 @@ product in `tests/test_parity.py`.
 | Nemotron-3.5 Lightning | `Nemotron35RendererConfig` | `enable_thinking`, `truncate_history_thinking` | - |
 | DeepSeek V3 | `DeepSeekV3RendererConfig` | - | - |
 | DeepSeek R1 / R1-0528 | `DeepSeekR1RendererConfig` / `DeepSeekR10528RendererConfig` | - | - |
-| DeepSeek V4 Flash 0731 | `DeepSeekV4RendererConfig` | `enable_thinking`, `drop_thinking`, `reasoning_effort` | - |
+| DeepSeek V4 Flash 0731 / V4.1 Flash | `DeepSeekV4RendererConfig` / `DeepSeekV41RendererConfig` | `enable_thinking`, `drop_thinking`, `reasoning_effort` | - |
+| INTELLECT-4 | `Intellect4RendererConfig` | `depth` | - |
 
 Configs are frozen value objects. To override a field, construct a new instance
 or call `config.model_copy(update={...})`.
@@ -92,8 +94,8 @@ when supplied through the typed config itself.
 
 Auto-resolution raises for a model that is not in `MODEL_RENDERER_MAP`. If the
 model keeps a supported model's chat template, pass that renderer's config. If
-it has its own template, write a renderer and pass `CustomRendererConfig` (see
-the README's "Custom renderers").
+it has its own template, write a [custom renderer](custom-renderers.md) and pass
+`CustomRendererConfig`.
 
 ## `thinking_retention`
 
@@ -136,6 +138,7 @@ the knobs its template actually exposes:
 | Qwen3.5 | `enable_thinking=False -> all`, else `tool_cycle` |
 | Qwen3.6 | `preserve_thinking=True -> all`; else `enable_thinking=False -> all`; else `tool_cycle` |
 | Qwen3.8 | `preserve_thinking=True -> all`; else `enable_thinking=False -> all`; else `tool_cycle` |
+| Qwen4 | `preserve_thinking=True -> all`; else thinking off `-> all`; else `tool_cycle` |
 | Gemma 4 | `preserve_thinking=True -> all`; else `enable_thinking=False -> all`; else `tool_cycle` |
 | GLM-5 / 5.1 | `clear_thinking=False -> all`; else `enable_thinking=False -> all`; else `tool_cycle` |
 | GLM-5.3 / 5.3 Flash | `clear_thinking=False -> all`, else `tool_cycle` |
@@ -146,9 +149,9 @@ the knobs its template actually exposes:
 | Kimi K2.5 / 2.6 | `thinking=False -> all`, else `tool_cycle` |
 | Nemotron-3 / 3.5 | `truncate_history_thinking=False -> all`; else `enable_thinking=False -> all`; else `tool_cycle` |
 | DeepSeek R1 / R1-0528 | `template` |
-| DeepSeek V4 Flash 0731 | `enable_thinking=False` or `drop_thinking=False -> all`, else `tool_cycle` |
+| DeepSeek V4 Flash 0731 / V4.1 Flash | `enable_thinking=False` or `drop_thinking=False -> all`, else `tool_cycle` |
 | MiniMax M2 | `tool_cycle` |
-| DeepSeek V3, Qwen3-VL, Kimi K2, Laguna XS.2 / M.1 / XS-2.1 / S-2.1, Llama 3, Inkling, Inkling 2 | `all` |
+| DeepSeek V3, Qwen3-VL, Kimi K2, Laguna XS.2 / M.1 / XS-2.1 / S-2.1, Llama 3, Inkling, Inkling 2, INTELLECT-4 | `all` |
 | PrimeIntellect Qwen3 | `all` |
 
 Config construction raises when an explicit template knob directly contradicts

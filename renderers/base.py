@@ -1832,9 +1832,11 @@ def build_training_sample(
                 "message_loss_mask entries must be booleans or integers 0/1"
             )
     # Text-only renderers have no such option, and nothing to process.
-    raw_media = not process_multimodal and getattr(
-        renderer, "supports_process_multimodal", False
-    )
+    raw_media = not process_multimodal and is_multimodal(renderer)
+    if raw_media and not getattr(renderer, "supports_process_multimodal", False):
+        raise NotImplementedError(
+            f"{type(renderer).__name__} does not support process_multimodal=False"
+        )
     rendered = renderer.render(
         messages, tools=tools, **({"process_multimodal": False} if raw_media else {})
     )

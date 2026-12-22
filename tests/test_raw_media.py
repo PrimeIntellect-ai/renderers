@@ -237,6 +237,15 @@ def test_training_sample_lists_unprocessed_images():
     assert sample.multi_modal_data is None and sample.mm_token_type_ids is None
 
 
+def test_training_sample_needs_a_renderer_with_raw_media(monkeypatch):
+    renderer = _renderer("Qwen/Qwen3.5-0.8B")
+    monkeypatch.setattr(type(renderer), "supports_process_multimodal", False)
+    with pytest.raises(NotImplementedError, match="process_multimodal=False"):
+        build_training_sample(
+            renderer, [{"role": "user", "content": "Hi"}], process_multimodal=False
+        )
+
+
 def test_training_sample_of_a_text_renderer():
     renderer = _renderer("Qwen/Qwen3-8B")
     assert not is_multimodal(renderer)

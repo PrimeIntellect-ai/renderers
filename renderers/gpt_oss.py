@@ -283,7 +283,9 @@ class GptOssRenderer(TokenRenderer):
             self._add_block(out, "user", text, index)
         elif role in ("system", "developer"):
             if text or isinstance(msg.get("content"), str):
-                self._add_block(out, "developer", f"# Instructions\n\n{text}", index)
+                self._add_block(
+                    out, "developer", text, index, heading="# Instructions\n\n"
+                )
         elif role == "tool":
             author = _function_name(tool_name or "unknown")
             header = f"{author} to=assistant"
@@ -328,6 +330,7 @@ class GptOssRenderer(TokenRenderer):
         index: int,
         *,
         channel: str = "",
+        heading: str = "",
         end: int | None = None,
         sampled: bool = False,
     ) -> None:
@@ -338,7 +341,10 @@ class GptOssRenderer(TokenRenderer):
             out.special(self._channel, index, is_sampled=sampled, is_content=sampled)
             out.text(channel, index, is_sampled=sampled, is_content=sampled)
         out.special(self._message, index, is_sampled=sampled, is_content=sampled)
-        out.text(body, index, is_sampled=sampled, is_content=True)
+        start = len(out.token_ids)
+        out.text(heading + body, index, is_sampled=sampled, is_content=True)
+        for k in range(start, start + len(self._encode(heading))):
+            out.is_content[k] = False
         end = self._end if end is None else end
         out.special(end, index, is_sampled=sampled, is_content=sampled)
 

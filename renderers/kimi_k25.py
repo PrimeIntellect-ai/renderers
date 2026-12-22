@@ -40,6 +40,7 @@ from renderers.base import (
     _content_mask_or_empty,
     _require_transformers,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -1361,8 +1362,8 @@ class KimiK25Renderer:
         reasoning_content: str = ""
 
         # Extract reasoning from structured content parts or inline <think> tags
-        if isinstance(msg.get("reasoning_content"), str):
-            reasoning_content = msg["reasoning_content"]
+        if isinstance(given := message_reasoning(msg), str):
+            reasoning_content = given
             if isinstance(content, list):
                 text_content = "".join(
                     p.get("text", "")

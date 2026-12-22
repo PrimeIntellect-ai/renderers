@@ -18,6 +18,7 @@ from renderers.base import (
     _get_offset_tokenizer,
     attribute_text_segments,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -379,7 +380,8 @@ class PrimeQwen3Renderer:
             content=False,
         )
 
-        if "reasoning_content" in message:
+        reasoning = message_reasoning(message)
+        if reasoning is not None or "reasoning_content" in message:
             builder.emit_text(
                 "assistant\n",
                 message_index,
@@ -392,7 +394,6 @@ class PrimeQwen3Renderer:
                 sampled=True,
                 content=True,
             )
-            reasoning = message.get("reasoning_content")
             if reasoning:
                 builder.emit_text(
                     str(reasoning).strip(),

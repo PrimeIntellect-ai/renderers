@@ -25,6 +25,7 @@ from renderers.base import (
     _content_mask_or_empty,
     attribute_text_segments,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -486,8 +487,8 @@ class MiniMaxM2Renderer:
         content = self._visible_text(msg.get("content", ""))
 
         reasoning_content = ""
-        if isinstance(msg.get("reasoning_content"), str):
-            reasoning_content = msg["reasoning_content"]
+        if isinstance(given := message_reasoning(msg), str):
+            reasoning_content = given
         elif "</think>" in content:
             before, *_, after = content.split("</think>")
             reasoning_content = before.split("<think>")[-1].strip("\n")

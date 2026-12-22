@@ -63,6 +63,7 @@ from renderers.base import (
     _infer_offsets_from_decode,
     attribute_text_segments,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -117,6 +118,12 @@ _TOOLS_HEADER_XS21 = (
     "All available function signatures are listed below:\n"
     "<available_tools>\n"
 )
+
+
+def _message_reasoning(msg: Message) -> str | None:
+    """``message_reasoning``, except that Laguna's templates read ``reasoning`` first."""
+    reasoning = msg.get("reasoning")
+    return reasoning if isinstance(reasoning, str) else message_reasoning(msg)
 
 
 class LagunaXS2Renderer:
@@ -610,8 +617,8 @@ class LagunaXS2Renderer:
     ) -> tuple[str, str]:
         """Return the reasoning/body pair used by the XS.2 template."""
         reasoning_content = ""
-        if isinstance(msg.get("reasoning_content"), str):
-            reasoning_content = msg["reasoning_content"]
+        if isinstance(given := _message_reasoning(msg), str):
+            reasoning_content = given
         else:
             # When the caller stores reasoning as a ``ThinkingPart`` inside
             # a list-form ``content`` (e.g. after parse_response →
@@ -692,15 +699,11 @@ class LagunaM1Renderer(LagunaXS2Renderer):
     def _assistant_reasoning_and_content(
         self, msg: Message, content: str
     ) -> tuple[str, str]:
-        # Match the official Jinja exactly: ``reasoning`` wins whenever it
-        # is a string (including the empty string), then
-        # ``reasoning_content`` is considered. An inline </think> block is
-        # removed from content and becomes the fallback reasoning source.
+        # An inline </think> block is removed from content and becomes the
+        # fallback reasoning source.
         reasoning_content = ""
-        if isinstance(msg.get("reasoning"), str):
-            reasoning_content = msg["reasoning"]
-        elif isinstance(msg.get("reasoning_content"), str):
-            reasoning_content = msg["reasoning_content"]
+        if isinstance(given := _message_reasoning(msg), str):
+            reasoning_content = given
 
         if "</think>" in content:
             if not reasoning_content:
@@ -1069,8 +1072,8 @@ class LagunaXS21Renderer(LagunaXS2Renderer):
         emit_text_segments,
     ) -> None:
         reasoning_content = ""
-        if isinstance(msg.get("reasoning_content"), str):
-            reasoning_content = msg["reasoning_content"]
+        if isinstance(given := _message_reasoning(msg), str):
+            reasoning_content = given
         else:
             part_thinking = self._thinking_text(msg.get("content"))
             if part_thinking:

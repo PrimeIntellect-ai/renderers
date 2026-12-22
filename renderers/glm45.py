@@ -22,6 +22,7 @@ from renderers.base import (
     _content_mask_or_empty,
     attribute_text_segments,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -194,7 +195,7 @@ class GLM45Renderer:
         # ── Iterate messages ────────────────────────────────────────
         for i, msg in enumerate(messages):
             role = msg["role"]
-            content = self._visible_text(msg.get("content"))
+            content = self._visible_text(msg.get("content", ""))
 
             # A user/tool role marker that closes generation belongs to
             # the preceding assistant's sampled output, not the next body.
@@ -410,7 +411,7 @@ class GLM45Renderer:
         # *actually* produced this step.
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
-            content = self._visible_text(msg.get("content"))
+            content = self._visible_text(msg.get("content", ""))
             if role == "user":
                 if not (i == 0 and last_prev == self._user):
                     emit_special(self._user, i)
@@ -472,8 +473,8 @@ class GLM45Renderer:
         emit_text_segments,
     ):
         reasoning_content = ""
-        if isinstance(msg.get("reasoning_content"), str):
-            reasoning_content = msg["reasoning_content"]
+        if isinstance(given := message_reasoning(msg), str):
+            reasoning_content = given
         elif "</think>" in content:
             before, after = content.split("</think>", 1)
             if "<think>" in before:

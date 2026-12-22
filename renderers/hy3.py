@@ -39,6 +39,7 @@ from renderers.base import (
     _content_mask_or_empty,
     attribute_text_segments,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -189,13 +190,8 @@ class Hy3Renderer:
         return -1
 
     def _reasoning_content(self, msg: Message) -> str | None:
-        rc = msg.get("reasoning_content")
-        if isinstance(rc, str):
-            return rc
-        rc = msg.get("reasoning")
-        if isinstance(rc, str):
-            return rc
-        return None
+        reasoning = message_reasoning(msg)
+        return reasoning if isinstance(reasoning, str) else None
 
     def _tools_instruction_block(self, tools: list[ToolSpec], has_system: bool) -> str:
         """Build the ``# Tools`` instruction blob (all scaffold).

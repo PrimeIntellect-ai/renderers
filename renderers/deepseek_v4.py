@@ -33,6 +33,7 @@ from renderers.base import (
     _get_offset_tokenizer,
     _infer_offsets_from_decode,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -179,9 +180,7 @@ def _tool_result_content(value: Any) -> str:
 
 
 def _reasoning_content(message: Mapping[str, Any]) -> str:
-    reasoning = message.get("reasoning_content")
-    if reasoning is None:
-        reasoning = message.get("reasoning")
+    reasoning = message_reasoning(message)
     if reasoning is not None:
         return str(reasoning)
     content = message.get("content")

@@ -33,6 +33,7 @@ from renderers.base import (
     _require_transformers,
     attribute_text_segments,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -764,7 +765,7 @@ class Nemotron3Renderer:
         #    the reasoning), else prepend an empty <think></think> only when
         #    the content carries no inline think tags of its own (which are
         #    passed through verbatim, like the template).
-        reasoning = msg.get("reasoning_content")
+        reasoning = message_reasoning(msg)
         if isinstance(reasoning, str) and reasoning.strip():
             if ultra:
                 content = "<think>\n" + reasoning + "</think>" + raw_content

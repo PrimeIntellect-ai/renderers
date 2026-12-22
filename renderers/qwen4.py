@@ -48,7 +48,7 @@ from renderers.base import (
 )
 from renderers.configs import Qwen4RendererConfig
 from renderers.parsing import parse_qwen4
-from renderers.qwen3_vl import _image_hash, _load_pil_image
+from renderers.qwen3_vl import _image_hash, _load_pil_image, _store_image
 from renderers.reasoning import prompt_ends_in_reasoning, scan_reasoning
 
 _IM_START = "<|im_start|>"
@@ -421,9 +421,12 @@ class Qwen4Renderer:
         grid_thw = out["image_grid_thw"][0]
         merge_size = image_processor.merge_size
         num_image_tokens = int(grid_thw.prod()) // (merge_size * merge_size)
-        if len(self._image_cache) >= self.config.image_cache_max:
-            self._image_cache.pop(next(iter(self._image_cache)))
-        self._image_cache[image_hash] = (out, num_image_tokens)
+        _store_image(
+            self._image_cache,
+            image_hash,
+            (out, num_image_tokens),
+            self.config.image_cache_max,
+        )
         return pil, out, num_image_tokens, image_hash
 
     def _emit_generation_prompt(self, emit_special_text) -> None:

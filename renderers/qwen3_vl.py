@@ -27,6 +27,7 @@ also can't merge across.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -99,8 +100,38 @@ def _is_video_part(item: Any) -> bool:
     return bool(item.get("video")) or bool(item.get("video_url"))
 
 
+def _to_rgb(image):
+    """Turn an opened image into RGB the way vLLM does.
+
+    Applies the EXIF rotation and puts transparent pixels on white, so that
+    training sees the picture that the model saw during a rollout.
+    """
+    from PIL import ExifTags, Image, ImageOps
+
+    with contextlib.suppress(Exception):  # damaged EXIF data
+        if image.getexif().get(ExifTags.Base.Orientation, 1) != 1:
+            image = ImageOps.exif_transpose(image)
+    if image.mode == "RGB":
+        return image
+    if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
+        image = image.convert("RGBA")
+        canvas = Image.new("RGB", image.size, (255, 255, 255))
+        canvas.paste(image, mask=image.getchannel("A"))
+        return canvas
+    return image.convert("RGB")
+
+
+def _store_image(cache: dict, key: str, value: Any, limit: int) -> None:
+    """Add a processed image, dropping the oldest one when the cache is full."""
+    if limit <= 0:
+        return
+    if len(cache) >= limit:
+        cache.pop(next(iter(cache)))
+    cache[key] = value
+
+
 def _load_pil_image(item: dict[str, Any]):
-    """Resolve an ImagePart to a PIL Image.
+    """Resolve an ImagePart to an RGB PIL Image.
 
     Accepts pre-loaded PIL Images, raw bytes, filesystem paths,
     ``file://``/``http(s)://`` URLs, and ``data:image/...;base64,...`` URIs.
@@ -126,10 +157,10 @@ def _load_pil_image(item: dict[str, Any]):
         raw = item.get("url") or item.get("path")
 
     if isinstance(raw, Image.Image):
-        return raw.convert("RGB") if raw.mode != "RGB" else raw
+        return _to_rgb(raw)
 
     if isinstance(raw, (bytes, bytearray)):
-        return Image.open(io.BytesIO(raw)).convert("RGB")
+        return _to_rgb(Image.open(io.BytesIO(raw)))
 
     if not isinstance(raw, str):
         raise TypeError(
@@ -140,18 +171,18 @@ def _load_pil_image(item: dict[str, Any]):
     if raw.startswith("data:"):
         # data:image/png;base64,XXXX
         _, _, payload = raw.partition(",")
-        return Image.open(io.BytesIO(base64.b64decode(payload))).convert("RGB")
+        return _to_rgb(Image.open(io.BytesIO(base64.b64decode(payload))))
 
     parsed = urlparse(raw)
     if parsed.scheme in ("http", "https"):
         import urllib.request
 
         with urllib.request.urlopen(raw) as resp:  # noqa: S310 — user-supplied URL
-            return Image.open(io.BytesIO(resp.read())).convert("RGB")
+            return _to_rgb(Image.open(io.BytesIO(resp.read())))
 
     if parsed.scheme == "file" or parsed.scheme == "":
         path = parsed.path if parsed.scheme == "file" else raw
-        return Image.open(path).convert("RGB")
+        return _to_rgb(Image.open(path))
 
     raise ValueError(f"Unsupported image URL scheme: {parsed.scheme!r} in {raw!r}")
 
@@ -418,8 +449,6 @@ class Qwen3VLRenderer:
                         continue
                     if "text" in item:
                         parts.append(item["text"])
-                    elif item.get("type") == "thinking" and "thinking" in item:
-                        parts.append(item["thinking"])
                 else:
                     raise ValueError(f"Unexpected content item: {item}")
             return "".join(parts)
@@ -453,11 +482,9 @@ class Qwen3VLRenderer:
         grid_thw = out["image_grid_thw"][0]
         merge_size = proc.image_processor.merge_size
         num_image_tokens = int(grid_thw.prod()) // (merge_size * merge_size)
-        if len(self._image_cache) >= self.config.image_cache_max:
-            # FIFO eviction — Python dicts preserve insertion order, so
-            # ``next(iter(...))`` is the oldest key.
-            self._image_cache.pop(next(iter(self._image_cache)))
-        self._image_cache[h] = (out, num_image_tokens)
+        _store_image(
+            self._image_cache, h, (out, num_image_tokens), self.config.image_cache_max
+        )
         return pil, out, num_image_tokens, h
 
     def render(

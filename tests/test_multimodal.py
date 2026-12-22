@@ -409,6 +409,20 @@ def _build_cases(make_part, image):
             True,
             id="multi_turn_two_images",
         ),
+        pytest.param(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "  Look: "},
+                        make_part(image),
+                        {"type": "text", "text": " What color?\n"},
+                    ],
+                }
+            ],
+            True,
+            id="whitespace_around_text",
+        ),
     ]
 
 
@@ -418,6 +432,33 @@ def _build_tool_image_cases(make_part, image):
     trajectories produce post-action screenshots as tool responses, so
     handling images here is load-bearing for that workload."""
     return [
+        pytest.param(
+            [
+                {"role": "user", "content": "Take a screenshot."},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": {"name": "screenshot", "arguments": {}},
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "c1",
+                    "content": [
+                        {"type": "text", "text": "  Captured: "},
+                        make_part(image),
+                        {"type": "text", "text": " Done.\n"},
+                    ],
+                },
+            ],
+            True,
+            id="tool_response_whitespace_around_text",
+        ),
         pytest.param(
             [
                 {"role": "user", "content": "Take a screenshot."},
@@ -564,6 +605,7 @@ def _skip_for_disabled_thinking_deviation(renderer, case_id) -> bool:
         and case_id
         in (
             "multi_turn_two_images",
+            "tool_response_whitespace_around_text",
             "tool_response_with_image",
             "multi_turn_tool_response_images",
             "consecutive_tools_mixed_media",

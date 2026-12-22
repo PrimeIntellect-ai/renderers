@@ -147,14 +147,10 @@ class Qwen3Renderer:
         return ""
 
     @staticmethod
-    def _query_boundary_text(content) -> str:
-        return Qwen3Renderer._content_text(content).strip()
-
-    @staticmethod
     def _is_user_query_message(msg: Message) -> bool:
         if msg.get("role") != "user":
             return False
-        content = Qwen3Renderer._query_boundary_text(msg.get("content"))
+        content = Qwen3Renderer._content_text(msg.get("content"))
         return not (
             content.startswith("<tool_response>")
             and content.endswith("</tool_response>")
@@ -525,7 +521,7 @@ class Qwen3Renderer:
         if isinstance(given := message_reasoning(msg), str):
             reasoning = given
         elif "</think>" in content:
-            before, after = content.split("</think>", 1)
+            before, *_, after = content.split("</think>")
             reasoning = before.split("<think>")[-1].strip("\n")
             content = after.lstrip("\n")
 

@@ -62,6 +62,7 @@ from renderers.base import (
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    unmark_prefill,
 )
 from renderers.configs import GptOssRendererConfig
 from renderers.parsing import harmony_blocks, parse_gpt_oss
@@ -293,70 +294,36 @@ class GptOssRenderer:
         def emit_harmony_message(
             hm_ids: list[int], msg_idx: int, *, is_assistant: bool
         ) -> None:
-            """Emit one harmony-rendered message, splitting its tokens into
-            template scaffolding vs model-sampled content.
+            """Emit one harmony-rendered message.
 
-            Harmony per-message layout:
-                <|start|> role [' to=' recipient] [<|channel|> name] <|message|>
-                <body...>
-                <|end|> | <|return|> | <|call|>
+            Layout: ``<|start|> role [' to=' recipient] [<|channel|> name]
+            <|message|> body (<|end|> | <|return|> | <|call|>)``.
 
-            Everything up to and including ``<|message|>`` is the
-            generation-prompt header the template injects before the
-            model starts sampling. For assistant turns the body and the
-            terminator (``<|end|>`` / ``<|return|>`` / ``<|call|>``) are
-            what the model actually produces, so they are
-            ``is_sampled=True``. For non-assistant turns (user, system,
-            developer, tool) the whole message is conversation history
-            the model never samples — every token is
-            ``is_sampled=False``.
-
-            ``is_content`` further splits the body: the trailing
-            terminator (``<|end|>`` / ``<|return|>`` / ``<|call|>``) is
-            scaffold on non-assistant turns; on assistant turns it's the
-            model's stop signal, so ``is_content=True`` mirrors
-            ``sampled_mask`` as the invariant on assistant requires.
-            The body bytes between ``<|message|>`` and the terminator
-            are body (``is_content=True``) on every role — that's the
-            caller-provided content (or, for assistant, the model's
-            sampled emission). The header (``<|start|>`` ... ``<|message|>``)
-            — including any ``functions.{name}`` recipient text on tool
-            results, which comes from a prior assistant's tool_calls
-            rather than this tool message's own content — is scaffold.
+            The model writes a whole assistant message, header included. The
+            caller takes the part that the generation prompt wrote out of the
+            masks. On other roles nothing is sampled and only the body is
+            content.
             """
-            try:
-                msg_marker = hm_ids.index(self._message)
-            except ValueError:
-                # Defensive: a harmony message without <|message|> is
-                # malformed. Treat the whole thing as scaffolding.
-                emit(hm_ids, msg_idx, is_sampled=False, is_content=False)
+            if is_assistant:
+                emit(hm_ids, msg_idx, is_sampled=True, is_content=True)
                 return
-            header = hm_ids[: msg_marker + 1]
-            body = hm_ids[msg_marker + 1 :]
-            emit(header, msg_idx, is_sampled=False, is_content=False)
-            # Split body into content + terminator. The terminator (if
-            # present) is the last token of the body and is one of the
-            # three harmony stop tokens.
-            terminator_ids = {self._end, self._return, self._call}
-            if body and body[-1] in terminator_ids:
-                body_content = body[:-1]
-                terminator = body[-1:]
-            else:
-                body_content = body
-                terminator = []
-            emit(
-                body_content,
-                msg_idx,
-                is_sampled=is_assistant,
-                is_content=True,
-            )
-            if terminator:
-                emit(
-                    terminator,
-                    msg_idx,
-                    is_sampled=is_assistant,
-                    is_content=is_assistant,
-                )
+            try:
+                body_start = hm_ids.index(self._message) + 1
+            except ValueError:
+                body_start = len(hm_ids)
+            body_end = len(hm_ids)
+            if body_end > body_start and hm_ids[-1] in {
+                self._end,
+                self._return,
+                self._call,
+            }:
+                body_end -= 1
+            for part, is_content in (
+                (hm_ids[:body_start], False),
+                (hm_ids[body_start:body_end], True),
+                (hm_ids[body_end:], False),
+            ):
+                emit(part, msg_idx, is_sampled=False, is_content=is_content)
 
         # ── Build harmony prefix (system + developer) ───────────────────
         # When tools are present, harmony's conversation-level renderer
@@ -434,10 +401,20 @@ class GptOssRenderer:
                 continue  # already emitted as developer
             is_assistant = msg.get("role") == "assistant"
             preserve_thinking = is_assistant and self._should_emit_analysis(messages, i)
+            start = len(tokens)
             for hm in self._to_harmony_messages(
                 msg, preserve_thinking=preserve_thinking
             ):
                 emit_harmony_message(self._enc.render(hm), i, is_assistant=is_assistant)
+            if is_assistant:
+                unmark_prefill(
+                    self._tokenizer,
+                    self._generation_prompt_ids(),
+                    tokens,
+                    start,
+                    sampled,
+                    content_mask,
+                )
 
         # When the conversation ends on an assistant final-channel turn,
         # ``apply_chat_template`` (and ``render_conversation_for_training``)
@@ -459,11 +436,7 @@ class GptOssRenderer:
         # ── Generation prompt: <|start|>assistant<|channel|>analysis<|message|>
         # Pure template scaffolding the model continues from — never sampled.
         if add_generation_prompt:
-            emit([self._start], -1, is_sampled=False, is_content=False)
-            emit(self._encode("assistant"), -1, is_sampled=False, is_content=False)
-            emit([self._channel], -1, is_sampled=False, is_content=False)
-            emit(self._encode("analysis"), -1, is_sampled=False, is_content=False)
-            emit([self._message], -1, is_sampled=False, is_content=False)
+            emit(self._generation_prompt_ids(), -1, is_sampled=False, is_content=False)
 
         return RenderedTokens(
             token_ids=tokens,
@@ -650,11 +623,7 @@ class GptOssRenderer:
 
         # Generation prompt: <|start|>assistant<|channel|>analysis<|message|>
         gen_before = len(ext)
-        ext.append(self._start)
-        ext.extend(self._encode("assistant"))
-        ext.append(self._channel)
-        ext.extend(self._encode("analysis"))
-        ext.append(self._message)
+        ext.extend(self._generation_prompt_ids())
         ext_indices.extend([-1] * (len(ext) - gen_before))
         ext_content.extend([False] * (len(ext) - gen_before))
 
@@ -671,6 +640,15 @@ class GptOssRenderer:
         )
 
     # ── message conversion ───────────────────────────────────────────────────
+
+    def _generation_prompt_ids(self) -> list[int]:
+        return [
+            self._start,
+            *self._encode("assistant"),
+            self._channel,
+            *self._encode("analysis"),
+            self._message,
+        ]
 
     def _should_emit_analysis(self, messages: list[Message], msg_idx: int) -> bool:
         """Whether to render ``reasoning_content`` as a harmony analysis message."""

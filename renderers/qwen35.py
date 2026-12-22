@@ -45,6 +45,7 @@ from renderers.base import (
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    unmark_prefill,
 )
 from renderers.configs import Qwen35RendererConfig
 from renderers.parsing import parse_qwen35
@@ -406,6 +407,13 @@ class Qwen35Renderer:
 
         return reasoning_content.strip(), content
 
+    def _generation_prompt_ids(self) -> list[int]:
+        think = [self._think, *self._encode("\n")]
+        if not self.config.enable_thinking:
+            gap = self._encode("\n\n")
+            think = [self._think, *gap, self._think_end, *gap]
+        return [self._im_start, *self._encode("assistant\n"), *think]
+
     # ------------------------------------------------------------------
     # Core render method
     # ------------------------------------------------------------------
@@ -628,6 +636,7 @@ class Qwen35Renderer:
                     emit_text("\n", i, is_sampled=False, is_content=False)
 
             elif role == "assistant":
+                start = len(tokens)
                 self._render_assistant(
                     msg,
                     i,
@@ -637,6 +646,14 @@ class Qwen35Renderer:
                     emit_text=emit_text,
                     emit_ids=emit_ids,
                     emit_text_segments=emit_text_segments,
+                )
+                unmark_prefill(
+                    self._tokenizer,
+                    self._generation_prompt_ids(),
+                    tokens,
+                    start,
+                    sampled,
+                    content_mask,
                 )
 
             elif role == "tool":
@@ -654,16 +671,9 @@ class Qwen35Renderer:
 
         # ── 4. Generation prompt ────────────────────────────────────
         if add_generation_prompt:
-            emit_special(self._im_start, -1, is_sampled=False, is_content=False)
-            emit_text("assistant\n", -1, is_sampled=False, is_content=False)
-            if self.config.enable_thinking:
-                emit_special(self._think, -1, is_sampled=False, is_content=False)
-                emit_text("\n", -1, is_sampled=False, is_content=False)
-            else:
-                emit_special(self._think, -1, is_sampled=False, is_content=False)
-                emit_text("\n\n", -1, is_sampled=False, is_content=False)
-                emit_special(self._think_end, -1, is_sampled=False, is_content=False)
-                emit_text("\n\n", -1, is_sampled=False, is_content=False)
+            emit_ids(
+                self._generation_prompt_ids(), -1, is_sampled=False, is_content=False
+            )
 
         mm_data: MultiModalData | None = None
         if mm_hashes or mm_placeholders or mm_items:
@@ -942,16 +952,11 @@ class Qwen35Renderer:
                 return None
 
         # Generation prompt — matches the gen-prompt branch of ``render()``.
-        emit_special(self._im_start, -1)
-        emit_text("assistant\n", -1)
-        if self.config.enable_thinking:
-            emit_special(self._think, -1)
-            emit_text("\n", -1)
-        else:
-            emit_special(self._think, -1)
-            emit_text("\n\n", -1)
-            emit_special(self._think_end, -1)
-            emit_text("\n\n", -1)
+        prompt_ids = self._generation_prompt_ids()
+        tokens.extend(prompt_ids)
+        indices.extend([-1] * len(prompt_ids))
+        sampled.extend([False] * len(prompt_ids))
+        content_mask.extend([False] * len(prompt_ids))
 
         # Merge prev mm_data (images from earlier turns) with the new turn's.
         # Copy the per-modality lists (not just the outer dict) so appending

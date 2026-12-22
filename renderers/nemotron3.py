@@ -38,6 +38,7 @@ from renderers.base import (
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    unmark_prefill,
 )
 from renderers.configs import (
     Nemotron3RendererConfig,
@@ -459,6 +460,7 @@ class Nemotron3Renderer:
                 include_content = (
                     not self.config.truncate_history_thinking or i >= last_user_idx_norm
                 )
+                start = len(tokens)
                 self._render_assistant(
                     msg,
                     msg_orig_idx,
@@ -466,6 +468,14 @@ class Nemotron3Renderer:
                     include_content=include_content,
                     emit_special=emit_special,
                     emit_text=emit_text,
+                )
+                unmark_prefill(
+                    self._tokenizer,
+                    self._generation_prompt_ids(),
+                    tokens,
+                    start,
+                    sampled,
+                    content_mask,
                 )
 
             elif role == "tool":
@@ -485,15 +495,8 @@ class Nemotron3Renderer:
 
         # ── 3. Generation prompt ────────────────────────────────────
         if add_generation_prompt:
-            emit_special(self._im_start, -1, is_sampled=False, is_content=False)
-            emit_text("assistant\n", -1, is_sampled=False, is_content=False)
-            if self.config.enable_thinking:
-                emit_special(self._think, -1, is_sampled=False, is_content=False)
-                emit_text("\n", -1, is_sampled=False, is_content=False)
-            else:
-                # Disable-thinking suffix: <think></think> with no trailing newlines
-                emit_special(self._think, -1, is_sampled=False, is_content=False)
-                emit_special(self._think_end, -1, is_sampled=False, is_content=False)
+            for token_id in self._generation_prompt_ids():
+                emit_special(token_id, -1, is_sampled=False, is_content=False)
 
         return RenderedTokens(
             token_ids=tokens,
@@ -689,14 +692,8 @@ class Nemotron3Renderer:
                 return None
 
         # Generation prompt.
-        emit_special(self._im_start, -1)
-        emit_text("assistant\n", -1)
-        if self.config.enable_thinking:
-            emit_special(self._think, -1)
-            emit_text("\n", -1)
-        else:
-            emit_special(self._think, -1)
-            emit_special(self._think_end, -1)
+        for token_id in self._generation_prompt_ids():
+            emit_special(token_id, -1)
 
         total_len = len(previous_ids) + len(ext)
         return RenderedTokens(
@@ -709,6 +706,18 @@ class Nemotron3Renderer:
             message_roles=[m.get("role") or "" for m in new_messages],
             message_tool_names=extract_message_tool_names(new_messages),
         )
+
+    def _generation_prompt_ids(self) -> list[int]:
+        # Without thinking the empty block has no newlines.
+        after_think = (
+            self._encode("\n") if self.config.enable_thinking else [self._think_end]
+        )
+        return [
+            self._im_start,
+            *self._encode("assistant\n"),
+            self._think,
+            *after_think,
+        ]
 
     # ------------------------------------------------------------------
     # Assistant message rendering

@@ -45,6 +45,7 @@ from renderers.base import (
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    unmark_prefill,
 )
 from renderers.configs import KimiK25RendererConfig
 from renderers.parsing import (
@@ -888,6 +889,7 @@ class KimiK25Renderer:
         # ── Iterate messages ─────────────────────────────────────────
         for i, msg in enumerate(messages):
             role = msg.get("role", "")
+            start = len(tokens)
 
             # set_roles: role tag + role_name + <|im_middle|> — these are
             # template-injected scaffolding the model never samples (the
@@ -919,6 +921,14 @@ class KimiK25Renderer:
                 # inter-turn ``\n`` separator (unlike Qwen3), so the
                 # turn-close token is the last sampled token.
                 emit_special(self._im_end, i, is_sampled=True, is_content=True)
+                unmark_prefill(
+                    self._tokenizer,
+                    self._generation_prompt_ids(),
+                    tokens,
+                    start,
+                    sampled,
+                    content_mask,
+                )
                 continue
             elif role == "tool":
                 self._render_tool_body(
@@ -949,15 +959,9 @@ class KimiK25Renderer:
 
         # ── Generation prompt ────────────────────────────────────────
         if add_generation_prompt:
-            emit_special(self._im_assistant, -1, is_sampled=False, is_content=False)
-            emit_text("assistant", -1, is_sampled=False, is_content=False)
-            emit_special(self._im_middle, -1, is_sampled=False, is_content=False)
-            if self.config.thinking:
-                # Prefill open <think> tag to trigger thinking mode
-                emit_text("<think>", -1, is_sampled=False, is_content=False)
-            else:
-                # Empty <think></think> to disable thinking
-                emit_text("<think></think>", -1, is_sampled=False, is_content=False)
+            emit_ids(
+                self._generation_prompt_ids(), -1, is_sampled=False, is_content=False
+            )
 
         mm_data: MultiModalData | None = None
         if mm_hashes or mm_placeholders or mm_items:
@@ -1204,13 +1208,7 @@ class KimiK25Renderer:
             emit_special(self._im_end, i)
 
         # Generation prompt.
-        emit_special(self._im_assistant, -1)
-        emit_text("assistant", -1)
-        emit_special(self._im_middle, -1)
-        if self.config.thinking:
-            emit_text("<think>", -1)
-        else:
-            emit_text("<think></think>", -1)
+        emit_ids(self._generation_prompt_ids(), -1)
 
         # Merge prev mm_data (earlier-turn images) with the new turn's items.
         # Copy the per-modality lists (not just the outer dict) so appending
@@ -1340,6 +1338,15 @@ class KimiK25Renderer:
                             is_content=is_content,
                         )
                 # Other part types are silently skipped
+
+    def _generation_prompt_ids(self) -> list[int]:
+        think = "<think>" if self.config.thinking else "<think></think>"
+        return [
+            self._im_assistant,
+            *self._encode("assistant"),
+            self._im_middle,
+            *self._encode(think),
+        ]
 
     def _render_assistant_body(
         self,

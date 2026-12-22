@@ -66,6 +66,11 @@ NEWLINE_RESULT = [
             id="GLM-5.1-reasoning-whitespace",
         ),
         pytest.param(
+            "zai-org/GLM-5.1",
+            [USER, _assistant("4", reasoning_content="")],
+            id="GLM-5.1-empty-reasoning",
+        ),
+        pytest.param(
             "poolside/Laguna-M.1",
             [{"role": "system", "content": "\n  sys"}, USER],
             id="Laguna-M.1-system-newline",
@@ -96,6 +101,18 @@ def test_matches_the_reference(model, messages):
     tokenizer = load_test_tokenizer(model)
     expected = render_reference(tokenizer, messages)
     assert create_renderer(tokenizer).render_ids(messages) == expected
+
+
+def test_glm51_earlier_turn_with_some_reasoning():
+    """A message without any counts as empty reasoning if another one has some."""
+    tokenizer = load_test_tokenizer("zai-org/GLM-5.1")
+    turn = [USER, _assistant("a"), _assistant("b", reasoning_content="r")]
+    messages = [USER, _assistant("c"), *turn, USER]
+    expected = render_reference(tokenizer, messages, clear_thinking=False)
+    renderer = create_renderer(
+        tokenizer, chat_template_kwargs={"clear_thinking": False}
+    )
+    assert renderer.render_ids(messages) == expected
 
 
 @pytest.mark.parametrize("arguments", ["[1]", "not json", "null", None])

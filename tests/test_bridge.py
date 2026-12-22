@@ -443,3 +443,19 @@ def test_nemotron_bridges_tool_results_with_an_effort_hint(effort):
         [user, message, result], add_generation_prompt=True
     )
     assert renderer.bridge_to_next_turn(prompt, completion, [result, user]) is None
+
+
+@pytest.mark.model
+def test_qwen3_vl_bridge_drops_a_later_system_message():
+    """Like its template."""
+    renderer = create_renderer(load_test_tokenizer("Qwen/Qwen3-VL-4B-Instruct"))
+    prompt = renderer.render_ids(
+        [{"role": "user", "content": "Hi"}], add_generation_prompt=True
+    )
+    system = {"role": "system", "content": "Be kind."}
+    user = {"role": "user", "content": "Bye"}
+    completion = renderer.get_stop_token_ids()[:1]
+    with_system = renderer.bridge_to_next_turn(prompt, completion, [system, user])
+    without = renderer.bridge_to_next_turn(prompt, completion, [user])
+    assert with_system is not None and without is not None
+    assert with_system.token_ids == without.token_ids

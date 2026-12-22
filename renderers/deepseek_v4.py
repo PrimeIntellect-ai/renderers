@@ -6,9 +6,9 @@ that encoder while adapting it to the renderer protocol:
 
 * ``enable_thinking=False`` selects the reference encoder's ``chat`` mode;
   ``True`` selects ``thinking`` mode.
-* tools are accepted through :meth:`render` and injected on the first
-  developer message, otherwise the first system message (the two locations
-  supported by the reference encoder).
+* tools are accepted through :meth:`render` and written after the first system
+  message, like vLLM does. Also like vLLM, and unlike the encoder, a system
+  message can come right before an answer.
 * OpenAI ``tool`` messages are merged into a DeepSeek user turn as
   ``<tool_result>`` blocks and parallel results are sorted by call order.
 * DSML tool calls are parsed back to :class:`ParsedToolCall` records.
@@ -385,17 +385,17 @@ class DeepSeekV4Renderer(TokenRenderer):
             return ""
         return _REASONING_EFFORT_PROMPTS[self.config.reasoning_effort]
 
+    _answers_system_messages = True
+    """Whether the assistant's turn can start right after a system message."""
+
     def _is_turn_start(self, message: _LogicalMessage) -> bool:
         """Whether ``message`` opens a turn, bounding dropped historical reasoning."""
         return message.role in _QUERY_ROLES
 
     def _tool_target(self, messages: list[_LogicalMessage]) -> int | None:
         """Index of the message carrying the tools block; ``None`` adds a leading one."""
-        for role in ("developer", "system"):
-            for index, message in enumerate(messages):
-                if message.role == role:
-                    return index
-        return None
+        systems = (i for i, message in enumerate(messages) if message.role == "system")
+        return next(systems, None)
 
     @staticmethod
     def _tool_call_arguments(raw_arguments: Any) -> Any:
@@ -767,7 +767,12 @@ class DeepSeekV4Renderer(TokenRenderer):
                 emit_special(self._task_ids[task], transition_msg_idx)
                 continue
 
-            if role not in _QUERY_ROLES:
+            answers_system = (
+                role == "system"
+                and self._answers_system_messages
+                and next_role != "latest_reminder"
+            )
+            if role not in _QUERY_ROLES and not answers_system:
                 continue
             emit_special(self._assistant, transition_msg_idx)
             open_thinking = self.config.enable_thinking and (

@@ -107,12 +107,15 @@ def _is_super(tokenizer) -> bool:
     """Does this checkpoint use the **Super** flavour of the shared Nano/Super
     template — i.e. the one whose Jinja defines the ``low_effort`` kwarg?
 
-    Nano and Super share one config (``nemotron-3``), so the model name is the
-    only signal that separates them. Detected by substring; unknown / fine-tuned
-    checkpoints default to ``False`` so ``low_effort`` is a no-op there —
-    matching how the Nano template silently ignores it.
+    Nano and Super share one config (``nemotron-3``). A tokenizer without a
+    template is recognised by its name. Otherwise ``low_effort`` does nothing,
+    as in the Nano template.
     """
-    return "super" in (getattr(tokenizer, "name_or_path", "") or "").lower()
+    template = getattr(tokenizer, "chat_template", None)
+    if isinstance(template, str):
+        return "low_effort" in template
+    name = getattr(tokenizer, "name_or_path", "") or ""
+    return "super" in name.rstrip("/").rsplit("/", 1)[-1].lower()
 
 
 class Nemotron3Renderer(TokenRenderer):

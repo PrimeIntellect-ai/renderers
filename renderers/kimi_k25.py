@@ -25,11 +25,13 @@ import json
 import re
 from collections.abc import Mapping
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
+    TRUSTED_REVISIONS,
     Message,
     MultiModalData,
     ParsedResponse,
@@ -712,12 +714,17 @@ class KimiK25Renderer(TokenRenderer):
                 "revision=<pinned sha>)` to the constructor, or load the tokenizer with a "
                 "known name_or_path so the processor can be auto-loaded."
             )
-        # Kimi's processor is custom Python in the model repo and requires
-        # trust_remote_code=True, so auto-loading delegates to AutoProcessor
-        # with that flag.
+        # Kimi's processor is Python code in the model repo. Like the tokenizer,
+        # it only runs in the version that was reviewed.
+        revision = TRUSTED_REVISIONS.get(name)
+        if revision is None and not Path(name).expanduser().is_dir():
+            raise RuntimeError(
+                f"The image processor of {name!r} runs code from its repository, "
+                "and no version of it was reviewed. Pass `processor=...` instead."
+            )
         transformers = _require_transformers("Auto-loading a Kimi K2.5 processor")
         self._processor = transformers.AutoProcessor.from_pretrained(
-            name, trust_remote_code=True
+            name, trust_remote_code=True, revision=revision
         )
         return self._processor
 

@@ -946,7 +946,7 @@ class Nemotron3RendererConfig(BaseRendererConfig):
     message, nudging the model toward shorter reasoning. Mirrors the **Super**
     chat template's ``low_effort`` kwarg. A no-op on **Nano** (its template
     doesn't define it) — exactly as ``apply_chat_template`` ignores an undefined
-    template variable; the renderer distinguishes the two by model name (see
+    template variable; the renderer tells the two apart by their template (see
     ``renderers.nemotron3._is_super``)."""
 
 

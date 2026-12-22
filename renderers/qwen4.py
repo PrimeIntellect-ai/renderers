@@ -491,22 +491,22 @@ class Qwen4Renderer:
                 is_content=is_content,
             )
 
-        def emit_image(part: dict[str, Any], msg_idx: int, *, is_sampled: bool) -> None:
+        def emit_image(part: dict[str, Any], msg_idx: int, *, is_content: bool) -> None:
             if process_multimodal:
                 _, out, num_tokens, image_hash = self._process_image(part)
             else:
                 out = image_hash = None
                 num_tokens = 1
             emit_special_id(
-                self._vision_start, msg_idx, is_sampled=is_sampled, is_content=False
+                self._vision_start, msg_idx, is_sampled=False, is_content=False
             )
             offset = len(tokens)
             for _ in range(num_tokens):
                 emit_special_id(
-                    self._image_pad, msg_idx, is_sampled=is_sampled, is_content=True
+                    self._image_pad, msg_idx, is_sampled=False, is_content=is_content
                 )
             emit_special_id(
-                self._vision_end, msg_idx, is_sampled=is_sampled, is_content=False
+                self._vision_end, msg_idx, is_sampled=False, is_content=False
             )
             if process_multimodal:
                 assert out is not None and image_hash is not None
@@ -535,7 +535,8 @@ class Qwen4Renderer:
                         )
                 elif item.kind == "image":
                     assert item.part is not None
-                    emit_image(item.part, msg_idx, is_sampled=is_sampled)
+                    # The model never samples media, in any role.
+                    emit_image(item.part, msg_idx, is_content=not is_sampled)
                 elif item.kind == "video":
                     if process_multimodal:
                         raise NotImplementedError(
@@ -544,14 +545,14 @@ class Qwen4Renderer:
                     emit_special_text(
                         f"{_VISION_START}{_VIDEO_PAD}{_VISION_END}",
                         msg_idx,
-                        is_sampled=is_sampled,
+                        is_sampled=False,
                         is_content=False,
                     )
                 elif item.kind == "audio":
                     emit_special_text(
                         f"{_AUDIO_START}{_AUDIO_PAD}{_AUDIO_END}",
                         msg_idx,
-                        is_sampled=is_sampled,
+                        is_sampled=False,
                         is_content=False,
                     )
 

@@ -1849,7 +1849,12 @@ def build_training_sample(
         last_trainable = next(
             (k for k in range(len(loss_mask) - 1, -1, -1) if loss_mask[k]), None
         )
-        if last_trainable is None or token_ids[last_trainable] not in stop_ids:
+        if (
+            last_trainable is None
+            or token_ids[last_trainable] not in stop_ids
+            # An empty final turn: that stop closes an earlier one.
+            or rendered.message_indices[last_trainable] != len(messages) - 1
+        ):
             token_ids.append(renderer.get_stop_token_ids()[0])
             # loss_mask=True marks the token as trainable — the appended
             # stop is a training target, like any sampled token.
@@ -2052,6 +2057,25 @@ def _prefilled_len(
         token, written = (tokenizer.decode([ids[n]]) for ids in (turn_ids, prompt_ids))
         n += token.startswith(written)
     return n
+
+
+def unmark_prefill(
+    tokenizer: Tokenizer,
+    prompt_ids: list[int],
+    token_ids: list[int],
+    start: int,
+    *masks: list[bool],
+) -> None:
+    """Clear the masks of an assistant turn where the prompt already wrote it.
+
+    A generation prompt can open more than the turn, such as ``<think>\\n``. The
+    model did not sample those tokens, so they carry no loss. ``start`` is where
+    the turn begins in ``token_ids``.
+    """
+    turn_ids = token_ids[start : start + len(prompt_ids)]
+    n = _prefilled_len(tokenizer, turn_ids, prompt_ids)
+    for mask in masks:
+        mask[start : start + n] = [False] * n
 
 
 def attribute_text_segments(
@@ -2286,6 +2310,9 @@ def build_trajectory_step(
     may diverge from the full sequence at token boundaries (e.g., ``\\n`` vs
     ``\\n\\n`` when thinking content is empty in Qwen3.5).
 
+    ``completion_mask`` is ``True`` on the tokens the model samples. Tool
+    results and turn separators between them are ``False``.
+
     For multimodal renderers, attaches ``multi_modal_data`` keyed on the
     full message sequence (assistant text doesn't carry placeholders, so
     the full-render's mm sidecar covers every image up to and including
@@ -2300,12 +2327,19 @@ def build_trajectory_step(
 
     split_idx = _common_prefix_len(prompt_ids, full_ids)
     completion_ids = full_ids[split_idx:]
+    completion_mask = full_rendered.sampled_mask[split_idx:]
+    if len(full_rendered.sampled_mask) != len(full_ids):
+        roles = full_rendered.message_roles
+        completion_mask = [
+            i >= 0 and roles[i] == "assistant"
+            for i in full_rendered.message_indices[split_idx:]
+        ]
 
     out: dict[str, Any] = {
         "prompt_ids": full_ids[:split_idx],
         "prompt_mask": [False] * split_idx,
         "completion_ids": completion_ids,
-        "completion_mask": [True] * len(completion_ids),
+        "completion_mask": completion_mask,
         "completion_logprobs": [0.0] * len(completion_ids),
         "routed_experts": None,
         "sampler_support": None,

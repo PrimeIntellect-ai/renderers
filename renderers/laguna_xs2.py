@@ -67,6 +67,7 @@ from renderers.base import (
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
+    unmark_prefill,
 )
 from renderers.configs import (
     LagunaM1RendererConfig,
@@ -315,6 +316,7 @@ class LagunaXS2Renderer:
                     user_segs.append(("\n</user>\n", False))
                     emit_text_segments(user_segs, i, is_sampled=False)
                 case "assistant":
+                    start = len(tokens)
                     self._render_assistant(
                         msg,
                         i,
@@ -322,6 +324,14 @@ class LagunaXS2Renderer:
                         emit_special=emit_special,
                         emit_text=emit_text,
                         emit_text_segments=emit_text_segments,
+                    )
+                    unmark_prefill(
+                        self._tokenizer,
+                        self._generation_prompt_ids(),
+                        tokens,
+                        start,
+                        sampled,
+                        content_mask,
                     )
                 case "tool":
                     tool_segs: list[tuple[str, bool]] = [("<tool_response>\n", False)]
@@ -332,12 +342,8 @@ class LagunaXS2Renderer:
 
         # ── Generation prompt ─────────────────────────────────────────
         if add_generation_prompt:
-            emit_special(self._assistant, -1, is_sampled=False, is_content=False)
-            emit_text("\n", -1, is_sampled=False, is_content=False)
-            if self.config.enable_thinking:
-                emit_special(self._think, -1, is_sampled=False, is_content=False)
-            else:
-                emit_special(self._think_end, -1, is_sampled=False, is_content=False)
+            for token_id in self._generation_prompt_ids():
+                emit_special(token_id, -1, is_sampled=False, is_content=False)
 
         return RenderedTokens(
             token_ids=tokens,
@@ -509,12 +515,8 @@ class LagunaXS2Renderer:
             else:
                 return None
 
-        emit_special(self._assistant, -1)
-        emit_text("\n", -1)
-        if self.config.enable_thinking:
-            emit_special(self._think, -1)
-        else:
-            emit_special(self._think_end, -1)
+        for token_id in self._generation_prompt_ids():
+            emit_special(token_id, -1)
 
         total_len = len(previous_ids) + len(ext)
         return RenderedTokens(
@@ -527,6 +529,10 @@ class LagunaXS2Renderer:
             message_roles=[m.get("role") or "" for m in new_messages],
             message_tool_names=extract_message_tool_names(new_messages),
         )
+
+    def _generation_prompt_ids(self) -> list[int]:
+        think = self._think if self.config.enable_thinking else self._think_end
+        return [self._assistant, *self._encode("\n"), think]
 
     def _render_assistant(
         self,

@@ -11,6 +11,12 @@ These tests parametrise across every renderer in ``conftest.RENDERER_MODELS``.
 
 from __future__ import annotations
 
+import pytest
+
+from renderers import create_renderer
+from renderers.configs import GLM45RendererConfig, GptOssRendererConfig
+from tests.model_assets import load_test_tokenizer
+
 
 def test_sampled_mask_length_or_empty(model_name, renderer):
     """``sampled_mask`` is either empty (opt-out) or matches token_ids
@@ -117,3 +123,90 @@ def test_sampled_mask_assistant_role_tag_excluded(model_name, renderer):
         f"{model_name}: no assistant tokens marked is_sampled=True — the "
         f"resulting SFT loss mask would be empty"
     )
+
+
+_CALL = {
+    "id": "functions.f:0",
+    "type": "function",
+    "function": {"name": "f", "arguments": {"a": "x"}},
+}
+_TURNS = {
+    "answer": [{"role": "assistant", "content": "ans"}],
+    "reasoning": [{"role": "assistant", "content": "ans", "reasoning_content": "why"}],
+    "tool-cycle": [
+        {"role": "assistant", "content": "", "tool_calls": [_CALL]},
+        {
+            "role": "tool",
+            "tool_call_id": "functions.f:0",
+            "name": "f",
+            "content": "res",
+        },
+        {"role": "assistant", "content": "done", "reasoning_content": "why"},
+    ],
+}
+
+
+@pytest.mark.parametrize("turns", _TURNS.values(), ids=_TURNS)
+def test_tokens_in_the_generation_prompt_are_not_sampled(model_name, renderer, turns):
+    """What the prompt already wrote, such as ``<think>\\n``, carries no loss.
+
+    Neither does a token that merges its end with what follows, such as
+    ``\\n\\n``: after the prompt, the model can't sample it.
+    """
+    messages = [{"role": "user", "content": "Hi"}, *turns]
+    rendered = renderer.render(messages)
+    for i, message in enumerate(messages):
+        if message["role"] != "assistant" or not rendered.sampled_mask:
+            continue
+        prompt = renderer.render_ids(messages[:i], add_generation_prompt=True)
+        for k, (a, b) in enumerate(zip(prompt, rendered.token_ids)):
+            text = renderer._tokenizer.decode([b])
+            if a != b and not text.startswith(renderer._tokenizer.decode([a])):
+                break
+            if rendered.message_indices[k] == i:
+                assert not rendered.sampled_mask[k], (model_name, i, k)
+            if a != b:
+                break
+
+
+def _sampled_text(model, messages, config=None):
+    tokenizer = load_test_tokenizer(model)
+    rendered = create_renderer(tokenizer, config).render(messages)
+    return tokenizer.decode(
+        [t for t, s in zip(rendered.token_ids, rendered.sampled_mask) if s]
+    )
+
+
+@pytest.mark.model
+def test_gpt_oss_samples_the_headers_after_the_first():
+    messages = [{"role": "user", "content": "Hi"}, *_TURNS["reasoning"]]
+    config = GptOssRendererConfig(auto_drop_analysis=False)
+    assert _sampled_text("openai/gpt-oss-20b", messages, config) == (
+        "why<|end|><|start|>assistant<|channel|>final<|message|>ans<|return|>"
+    )
+
+
+@pytest.mark.model
+@pytest.mark.parametrize(
+    ("thinking", "expected"),
+    [(True, "\n<think></think>\nans"), (False, "\nans")],
+)
+def test_glm45_samples_the_newline_only_when_thinking(thinking, expected):
+    messages = [{"role": "user", "content": "Hi"}, *_TURNS["answer"]]
+    config = GLM45RendererConfig(enable_thinking=thinking)
+    assert _sampled_text("THUDM/GLM-4.5-Air", messages, config) == expected
+
+
+@pytest.mark.model
+def test_qwen4_never_samples_media():
+    image = {"type": "image", "image": "unused"}
+    messages = [
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": [image, {"type": "text", "text": "ans"}]},
+    ]
+    tokenizer = load_test_tokenizer("Qwen/Qwen4-35B-A3B")
+    rendered = create_renderer(tokenizer).render(messages, process_multimodal=False)
+    pad = tokenizer.convert_tokens_to_ids("<|image_pad|>")
+    k = rendered.token_ids.index(pad)
+    assert not any(rendered.sampled_mask[k - 1 : k + 2])
+    assert not any(rendered.is_content[k - 1 : k + 2])

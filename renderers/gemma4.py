@@ -45,6 +45,7 @@ from renderers.base import (
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    unmark_prefill,
 )
 
 from renderers.configs import Gemma4RendererConfig
@@ -819,12 +820,14 @@ class Gemma4Renderer:
                     )
                 continue
 
+            after_tool_response = previous_message_type == "tool_response"
             previous_message_type = None
             wire_role = "model" if role == "assistant" else role
             continues_same_model_turn = (
                 wire_role == "model" and previous_non_tool_role == "assistant"
             )
             em.set_msg_idx(msg_idx)
+            start = em.cursor()
             if not continues_same_model_turn:
                 em.special(self._turn_start, is_sampled=False, is_content=False)
                 em.text(f"{wire_role}\n", is_sampled=False, is_content=False)
@@ -845,21 +848,9 @@ class Gemma4Renderer:
                 # The 26B/31B generation prompt already contains this empty
                 # thought channel. It is part of the byte prefix under which
                 # the completion was sampled, so preserve it in later renders.
-                em.special(
-                    self._channel_start,
-                    is_sampled=is_assistant,
-                    is_content=is_assistant,
-                )
-                em.text(
-                    "thought\n",
-                    is_sampled=is_assistant,
-                    is_content=is_assistant,
-                )
-                em.special(
-                    self._channel_end,
-                    is_sampled=is_assistant,
-                    is_content=is_assistant,
-                )
+                em.special(self._channel_start, is_sampled=False, is_content=False)
+                em.text("thought\n", is_sampled=False, is_content=False)
+                em.special(self._channel_end, is_sampled=False, is_content=False)
             elif thinking and thinking_gate:
                 em.special(
                     self._channel_start,
@@ -997,33 +988,23 @@ class Gemma4Renderer:
                 em.text("\n", is_sampled=False, is_content=False)
 
             previous_non_tool_role = role
+            if is_assistant:
+                em.cursor()
+                unmark_prefill(
+                    self._tokenizer,
+                    self._generation_prompt_ids(after_tool=after_tool_response),
+                    em.token_ids,
+                    start,
+                    em.sampled,
+                    em.is_content,
+                )
 
         if add_generation_prompt:
             em.set_msg_idx(-1)
-            if previous_message_type not in ("tool_response", "tool_call"):
-                em.special(self._turn_start, is_sampled=False, is_content=False)
-                em.text("model\n", is_sampled=False, is_content=False)
-                if not self.config.enable_thinking and self._prefill_empty_thought:
-                    em.special(
-                        self._channel_start,
-                        is_sampled=False,
-                        is_content=False,
-                    )
-                    em.text("thought\n", is_sampled=False, is_content=False)
-                    em.special(
-                        self._channel_end,
-                        is_sampled=False,
-                        is_content=False,
-                    )
-            elif (
-                previous_message_type == "tool_response" and self.config.enable_thinking
-            ):
-                em.special(
-                    self._channel_start,
-                    is_sampled=False,
-                    is_content=False,
-                )
-                em.text("thought\n", is_sampled=False, is_content=False)
+            if previous_message_type != "tool_call":
+                after_tool = previous_message_type == "tool_response"
+                for token_id in self._generation_prompt_ids(after_tool=after_tool):
+                    em.special(token_id, is_sampled=False, is_content=False)
 
         em.finalize()
         multi_modal_data = None
@@ -1042,6 +1023,16 @@ class Gemma4Renderer:
             message_tool_names=extract_message_tool_names(messages),
             multi_modal_data=multi_modal_data,
         )
+
+    def _generation_prompt_ids(self, *, after_tool: bool) -> list[int]:
+        """The prompt for a new turn, or for the turn a tool response continues."""
+        thought = [self._channel_start, *self._encode("thought\n")]
+        if after_tool:
+            return thought if self.config.enable_thinking else []
+        prompt = [self._turn_start, *self._model_prefix]
+        if not self.config.enable_thinking and self._prefill_empty_thought:
+            prompt += [*thought, self._channel_end]
+        return prompt
 
     def render_ids(
         self,
@@ -1374,13 +1365,8 @@ class Gemma4Renderer:
                     emit_start=i > 0,
                 )
             em.set_msg_idx(-1)
-            if self.config.enable_thinking:
-                em.special(
-                    self._channel_start,
-                    is_sampled=False,
-                    is_content=False,
-                )
-                em.text("thought\n", is_sampled=False, is_content=False)
+            for token_id in self._generation_prompt_ids(after_tool=True):
+                em.special(token_id, is_sampled=False, is_content=False)
         else:
             em.set_msg_idx(-1)
             em.text("\n", is_sampled=False, is_content=False)
@@ -1402,20 +1388,8 @@ class Gemma4Renderer:
                 em.special(self._turn_end, is_sampled=False, is_content=False)
                 em.text("\n", is_sampled=False, is_content=False)
             em.set_msg_idx(-1)
-            em.special(self._turn_start, is_sampled=False, is_content=False)
-            em.text("model\n", is_sampled=False, is_content=False)
-            if not self.config.enable_thinking and self._prefill_empty_thought:
-                em.special(
-                    self._channel_start,
-                    is_sampled=False,
-                    is_content=False,
-                )
-                em.text("thought\n", is_sampled=False, is_content=False)
-                em.special(
-                    self._channel_end,
-                    is_sampled=False,
-                    is_content=False,
-                )
+            for token_id in self._generation_prompt_ids(after_tool=False):
+                em.special(token_id, is_sampled=False, is_content=False)
 
         em.finalize()
         return RenderedTokens(

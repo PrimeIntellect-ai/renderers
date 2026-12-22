@@ -26,6 +26,7 @@ from renderers.base import (
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
+    unmark_prefill,
 )
 from renderers.configs import GLM45RendererConfig
 from renderers.parsing import parse_glm
@@ -225,6 +226,7 @@ class GLM45Renderer:
                 emit_text_segments(user_segments, i, is_sampled=False)
 
             elif role == "assistant":
+                start = len(tokens)
                 self._render_assistant(
                     msg,
                     i,
@@ -233,6 +235,14 @@ class GLM45Renderer:
                     emit_special=emit_special,
                     emit_text=emit_text,
                     emit_text_segments=emit_text_segments,
+                )
+                unmark_prefill(
+                    self._tokenizer,
+                    self._generation_prompt_ids(),
+                    tokens,
+                    start,
+                    sampled,
+                    content_mask,
                 )
 
             elif role == "tool":
@@ -247,11 +257,8 @@ class GLM45Renderer:
 
         # ── Generation prompt ───────────────────────────────────────
         if add_generation_prompt:
-            emit_special(self._assistant, -1, is_sampled=False, is_content=False)
-            if not self.config.enable_thinking:
-                emit_text("\n", -1, is_sampled=False, is_content=False)
-                emit_special(self._think, -1, is_sampled=False, is_content=False)
-                emit_special(self._think_end, -1, is_sampled=False, is_content=False)
+            for token_id in self._generation_prompt_ids():
+                emit_special(token_id, -1, is_sampled=False, is_content=False)
 
         return RenderedTokens(
             token_ids=tokens,
@@ -443,11 +450,8 @@ class GLM45Renderer:
                 return None
 
         # Generation prompt.
-        emit_special(self._assistant, -1)
-        if not self.config.enable_thinking:
-            emit_text("\n", -1)
-            emit_special(self._think, -1)
-            emit_special(self._think_end, -1)
+        for token_id in self._generation_prompt_ids():
+            emit_special(token_id, -1)
 
         total_len = len(previous_ids) + len(ext)
         return RenderedTokens(
@@ -460,6 +464,16 @@ class GLM45Renderer:
             message_roles=[m.get("role") or "" for m in new_messages],
             message_tool_names=extract_message_tool_names(new_messages),
         )
+
+    def _generation_prompt_ids(self) -> list[int]:
+        if self.config.enable_thinking:
+            return [self._assistant]
+        return [
+            self._assistant,
+            *self._encode("\n"),
+            self._think,
+            self._think_end,
+        ]
 
     def _render_assistant(
         self,
@@ -484,11 +498,9 @@ class GLM45Renderer:
             reasoning_content = reasoning_content.rstrip("\n")
             content = after.lstrip("\n")
 
-        # ``<|assistant|>\n`` is template-injected scaffolding — at
-        # inference the chat template emits these as the generation
-        # prompt and the model never samples them. Everything after
-        # (think block + content + tool calls) is the model-sampled
-        # portion.
+        # The generation prompt is only ``<|assistant|>`` when thinking, so the
+        # model samples the newline too. Without thinking the prompt goes up to
+        # ``</think>``; ``render`` takes that part out of the masks.
         #
         # The next user/tool role marker closes this assistant turn and
         # is attributed here when that later message is rendered.
@@ -497,7 +509,7 @@ class GLM45Renderer:
         # Every scaffold token here gets ``is_sampled=False/is_content=False``;
         # every model-sampled emit gets both True.
         emit_special(self._assistant, msg_idx, is_sampled=False, is_content=False)
-        emit_text("\n", msg_idx, is_sampled=False, is_content=False)
+        emit_text("\n", msg_idx, is_sampled=True, is_content=True)
 
         if msg_idx > last_user_index and reasoning_content:
             emit_special(self._think, msg_idx, is_sampled=True, is_content=True)

@@ -5,8 +5,13 @@ Runs against every (model, renderer) pair.
 
 import pytest
 
-from renderers import build_training_sample, build_trajectory_step
+from renderers import (
+    build_training_sample,
+    build_trajectory_step,
+    create_renderer,
+)
 from renderers.base import PlaceholderRange, _build_mm_token_type_ids
+from tests.model_assets import load_test_tokenizer
 from tests.reference_rendering import render_reference
 
 
@@ -218,10 +223,44 @@ def test_build_trajectory_step_reconstructs_full(model_name, tokenizer, renderer
 
 
 def test_build_trajectory_step_masks(model_name, tokenizer, renderer):
-    """Prompt mask all False, completion mask all True."""
+    """Only what the model samples is in the masks, not the tool result."""
+    call = {
+        "id": "functions.f:0",
+        "type": "function",
+        "function": {"name": "f", "arguments": {"a": "x"}},
+    }
     prompt = [{"role": "user", "content": "Hi"}]
-    completion = [{"role": "assistant", "content": "Hello!"}]
+    completion = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {
+            "role": "tool",
+            "tool_call_id": "functions.f:0",
+            "name": "f",
+            "content": "zebra",
+        },
+        {"role": "assistant", "content": "Hello!"},
+    ]
     step = build_trajectory_step(renderer, prompt, completion)
-    assert all(m is False for m in step["prompt_mask"])
-    assert all(m is True for m in step["completion_mask"])
+    assert not any(step["prompt_mask"])
+    assert len(step["completion_mask"]) == len(step["completion_ids"])
     assert len(step["completion_logprobs"]) == len(step["completion_ids"])
+    trained = tokenizer.decode(
+        [t for t, m in zip(step["completion_ids"], step["completion_mask"]) if m]
+    )
+    assert "Hello!" in trained
+    assert "zebra" not in trained
+
+
+@pytest.mark.model
+@pytest.mark.parametrize("model", ["THUDM/GLM-4.5-Air", "zai-org/GLM-5"])
+def test_ensure_final_stop_closes_an_empty_final_turn(model):
+    renderer = create_renderer(load_test_tokenizer(model))
+    messages = [
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b"},
+        {"role": "user", "content": "c"},
+        {"role": "assistant", "content": ""},
+    ]
+    sample = build_training_sample(renderer, messages, ensure_final_stop=True)
+    assert sample.token_ids[-1] in renderer.get_stop_token_ids()
+    assert sample.loss_mask[-1]

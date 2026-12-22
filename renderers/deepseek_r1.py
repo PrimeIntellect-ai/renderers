@@ -4,9 +4,9 @@ R1 shares DeepSeek-V3's special tokens, message structure, and tool-call
 wire format, so it subclasses :class:`renderers.deepseek_v3.DeepSeekV3Renderer`
 and overrides only the two places its chat template diverges:
 
-1. Generation prompt — R1 unconditionally prefills ``<think>\\n``
-   (``<｜Assistant｜><think>\\n``) to trigger reasoning, where V3 emits a bare
-   ``<｜Assistant｜>``. Handled by ``_GEN_THINK_PREFILL``.
+1. Generation prompt — R1 opens a new assistant turn with
+   ``<｜Assistant｜><think>\\n``, where V3 emits a bare ``<｜Assistant｜>``.
+   Neither emits a generation prompt after tool outputs.
 2. Historical assistant turns — R1 strips the reasoning trace, keeping only
    the text after ``</think>`` (``content.split('</think>')[-1]``), where V3
    emits content verbatim. Handled by ``_prepare_assistant_content``.

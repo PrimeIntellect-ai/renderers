@@ -11,6 +11,7 @@ import pytest
 
 from renderers import (
     DeepSeekR1Renderer,
+    DeepSeekR1RendererConfig,
     DeepSeekV3Renderer,
     create_renderer,
 )
@@ -53,6 +54,52 @@ def test_generation_prompt_differs():
     # decode trims the trailing "\n" so we don't match on it.)
     assert "<think>" in r1_text and r1_text.rstrip().endswith("<think>")
     assert "<think>" not in v3_text
+
+
+def test_r1_continues_directly_after_tool_output():
+    tok, r1 = _r1()
+    messages = [
+        {"role": "user", "content": "Weather in Tokyo?"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "arguments": '{"city": "Tokyo"}',
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "Sunny."},
+    ]
+
+    def reference(history, *, generation=False):
+        return list(
+            tok.apply_chat_template(
+                history, add_generation_prompt=generation, return_dict=False
+            )
+        )
+
+    expected = reference(messages, generation=True)
+    assert r1.render_ids(messages, add_generation_prompt=True) == expected
+
+    # R1 drops reasoning from history. Keep the live reasoning in the sampled
+    # prefix and compare the bridge extension with the template's tool suffix.
+    prompt = reference(messages[:1], generation=True)
+    history = reference(messages[:2])
+    call_start = history.index(tok.convert_tokens_to_ids("<｜tool▁calls▁begin｜>"))
+    completion = tok.encode("Check the weather.</think>", add_special_tokens=False)
+    completion += history[call_start:]
+    renderer = create_renderer(
+        tok, DeepSeekR1RendererConfig(thinking_retention="tool_cycle")
+    )
+    bridge = renderer.bridge_to_next_turn(prompt, completion, messages[2:])
+    assert bridge is not None
+    assert bridge.token_ids == prompt + completion + expected[len(history) :]
 
 
 def test_r1_strips_reasoning_from_history():

@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from renderers.base import Message
+from renderers.base import Message, message_reasoning
 from renderers.configs import Qwen38RendererConfig
 from renderers.qwen36 import Qwen36Renderer
 from renderers.qwen3_vl import _is_image_part, _is_video_part
@@ -83,7 +83,7 @@ class Qwen38Renderer(Qwen36Renderer):
 
     @staticmethod
     def _extract_assistant_parts(msg: Message, content: str) -> tuple[str, str]:
-        reasoning_content = msg.get("reasoning_content")
+        reasoning_content = message_reasoning(msg)
         if not isinstance(reasoning_content, str):
             reasoning_content = ""
         return reasoning_content.strip(), content

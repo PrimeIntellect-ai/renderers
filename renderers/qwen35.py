@@ -40,6 +40,7 @@ from renderers.base import (
     _require_transformers,
     attribute_text_segments,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -344,8 +345,8 @@ class Qwen35Renderer:
         hook to keep inline markers in visible content.
         """
         reasoning_content = ""
-        if isinstance(msg.get("reasoning_content"), str):
-            reasoning_content = msg["reasoning_content"]
+        if isinstance(given := message_reasoning(msg), str):
+            reasoning_content = given
         elif "</think>" in content:
             before_think_end, after_think_end = content.split("</think>", 1)
             if "<think>" in before_think_end:

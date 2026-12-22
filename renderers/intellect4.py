@@ -55,6 +55,7 @@ from renderers.base import (
     Tokenizer,
     ToolCallParseStatus,
     ToolSpec,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -404,7 +405,7 @@ class Intellect4Renderer:
     def _render_assistant(
         self, message: Message, index: int, builder: _Builder
     ) -> None:
-        reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+        reasoning = message_reasoning(message) or message.get("reasoning") or ""
         builder.text(reasoning, index, sampled=True)
         content = _text(message)
         if content:

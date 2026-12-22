@@ -57,6 +57,7 @@ from renderers.base import (
     Tokenizer,
     _content_mask_or_empty,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -767,7 +768,7 @@ class GptOssRenderer:
         out: list[HarmonyMessage] = []
 
         if preserve_thinking:
-            reasoning = msg.get("reasoning_content")
+            reasoning = message_reasoning(msg)
             if isinstance(reasoning, str) and reasoning:
                 analysis = HarmonyMessage.from_role_and_content(
                     Role.ASSISTANT, reasoning

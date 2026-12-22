@@ -38,6 +38,7 @@ from renderers.base import (
     _prefilled_len,
     attribute_text_segments,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -521,8 +522,8 @@ class Qwen3Renderer:
         template keeps the think block.
         """
         reasoning = ""
-        if isinstance(msg.get("reasoning_content"), str):
-            reasoning = msg["reasoning_content"]
+        if isinstance(given := message_reasoning(msg), str):
+            reasoning = given
         elif "</think>" in content:
             before, after = content.split("</think>", 1)
             reasoning = before.split("<think>")[-1].strip("\n")

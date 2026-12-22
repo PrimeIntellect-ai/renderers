@@ -40,6 +40,7 @@ from renderers.base import (
     _require_transformers,
     attribute_text_segments,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -828,7 +829,7 @@ class Gemma4Renderer:
                 em.text(f"{wire_role}\n", is_sampled=False, is_content=False)
 
             is_assistant = role == "assistant"
-            thinking = msg.get("reasoning") or msg.get("reasoning_content")
+            thinking = msg.get("reasoning") or message_reasoning(msg)
             thinking_gate = pos > last_user_pos or (
                 self.config.preserve_thinking and bool(msg.get("tool_calls"))
             )

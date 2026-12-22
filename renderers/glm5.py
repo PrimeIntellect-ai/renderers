@@ -27,6 +27,7 @@ from renderers.base import (
     _content_mask_or_empty,
     attribute_text_segments,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -272,7 +273,7 @@ class GLM5Renderer:
         # ── Iterate messages ────────────────────────────────────────
         for i, msg in enumerate(messages):
             role = msg["role"]
-            content = self._visible_text(msg.get("content"))
+            content = self._visible_text(msg.get("content", ""))
 
             # A user/tool role marker that closes generation belongs to
             # the preceding assistant's sampled output, not the next body.
@@ -281,7 +282,7 @@ class GLM5Renderer:
             if role == "system":
                 emit_special(self._system, i, is_sampled=False, is_content=False)
                 self._emit_body(
-                    msg.get("content"),
+                    msg.get("content", ""),
                     i,
                     emit_special=emit_special,
                     emit_text=emit_text,
@@ -295,7 +296,7 @@ class GLM5Renderer:
                     is_content=closes_assistant_turn,
                 )
                 self._emit_body(
-                    msg.get("content"),
+                    msg.get("content", ""),
                     i,
                     emit_special=emit_special,
                     emit_text=emit_text,
@@ -373,7 +374,7 @@ class GLM5Renderer:
         self, messages: list[Message], block_start: int
     ) -> list[tuple[int, Any]]:
         return [
-            (i, messages[i].get("content"))
+            (i, messages[i].get("content", ""))
             for i in self._ordered_tool_indices(messages, block_start)
         ]
 
@@ -550,7 +551,7 @@ class GLM5Renderer:
                 if not (i == 0 and last_prev == self._user):
                     emit_special(self._user, i)
                 self._emit_body(
-                    msg.get("content"),
+                    msg.get("content", ""),
                     i,
                     emit_special=emit_special,
                     emit_text=emit_text,
@@ -558,7 +559,7 @@ class GLM5Renderer:
             elif role == "system":
                 emit_special(self._system, i)
                 self._emit_body(
-                    msg.get("content"),
+                    msg.get("content", ""),
                     i,
                     emit_special=emit_special,
                     emit_text=emit_text,
@@ -572,7 +573,7 @@ class GLM5Renderer:
                     emit_special(self._observation, i)
                 emit_special(self._tool_response_tok, i)
                 self._emit_tool_body(
-                    msg.get("content"),
+                    msg.get("content", ""),
                     i,
                     tools=tools,
                     emit_special=emit_special,
@@ -609,8 +610,8 @@ class GLM5Renderer:
         emit_text_segments,
     ):
         reasoning_content = ""
-        if isinstance(msg.get("reasoning_content"), str):
-            reasoning_content = msg["reasoning_content"]
+        if isinstance(given := message_reasoning(msg), str):
+            reasoning_content = given
         elif "</think>" in content:
             before, after = content.split("</think>", 1)
             if "<think>" in before:
@@ -1001,8 +1002,8 @@ class GLM53Renderer(GLM5Renderer):
     ):
         reasoning_content = ""
         has_reasoning = False
-        if isinstance(msg.get("reasoning_content"), str):
-            reasoning_content = msg["reasoning_content"]
+        if isinstance(given := message_reasoning(msg), str):
+            reasoning_content = given
             has_reasoning = True
         elif "</think>" in content:
             before, after = content.split("</think>", 1)

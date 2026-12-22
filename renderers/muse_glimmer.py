@@ -46,6 +46,7 @@ from renderers.base import (
     _get_offset_tokenizer,
     _infer_offsets_from_decode,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -515,7 +516,7 @@ class MuseGlimmerRenderer:
             stream.special(self._message, i, sampled=True, content=True)
 
         opener_sampled = continues
-        reasoning = msg.get("reasoning_content")
+        reasoning = message_reasoning(msg)
         if reasoning:
             header("self", opener_sampled)
             stream.text(reasoning, i, sampled=True, content=True)

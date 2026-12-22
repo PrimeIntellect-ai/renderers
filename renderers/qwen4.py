@@ -40,6 +40,7 @@ from renderers.base import (
     _content_mask_or_empty,
     _require_transformers,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -658,12 +659,7 @@ class Qwen4Renderer:
                 if not self.config.preserve_thinking and orig_idx < last_user:
                     reasoning_text = ""
                 else:
-                    raw_reasoning = (
-                        msg["reasoning_content"]
-                        if "reasoning_content" in msg
-                        else msg.get("reasoning")
-                    )
-                    reasoning_text = _reasoning_to_text(raw_reasoning).strip()
+                    reasoning_text = _reasoning_to_text(message_reasoning(msg)).strip()
 
                 # Prefilled <think> (and </think> when thinking is off with empty
                 # reasoning) carry no training loss and are not model-sampled.

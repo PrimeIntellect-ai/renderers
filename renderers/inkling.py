@@ -53,6 +53,7 @@ from renderers.base import (
     _content_mask_or_empty,
     _require_transformers,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -701,7 +702,7 @@ class InklingRenderer:
         (scaffold, never sampled); every token after it through the close is the
         model's sampled emission, so ``is_content == sampled_mask`` holds across
         the whole turn."""
-        reasoning = msg.get("reasoning_content")
+        reasoning = message_reasoning(msg)
         reasoning = reasoning if isinstance(reasoning, str) and reasoning else ""
         content = msg.get("content")
         tool_calls = msg.get("tool_calls") or []

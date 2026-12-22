@@ -18,6 +18,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from types import MappingProxyType
 from typing import Any, Protocol
 
@@ -460,6 +461,13 @@ def _render_deepseek_v4(
     return list(tokenizer.encode(text, add_special_tokens=False))
 
 
+@lru_cache(maxsize=1)
+def _harmony_encoding():
+    from openai_harmony import HarmonyEncodingName, load_harmony_encoding
+
+    return load_harmony_encoding(HarmonyEncodingName.HARMONY_GPT_OSS)
+
+
 def _harmony_tool_description(tool: Mapping[str, Any]):
     from openai_harmony import ToolDescription
 
@@ -591,12 +599,7 @@ def _render_harmony(
     **kwargs: Any,
 ) -> list[int]:
     del tokenizer
-    from openai_harmony import (
-        Conversation,
-        HarmonyEncodingName,
-        Role,
-        load_harmony_encoding,
-    )
+    from openai_harmony import Conversation, Role
 
     kwargs = dict(kwargs)
     add_generation_prompt = kwargs.pop("add_generation_prompt")
@@ -606,7 +609,7 @@ def _render_harmony(
     if kwargs:
         raise TypeError(f"Unsupported Harmony reference kwargs: {sorted(kwargs)}")
 
-    encoder = load_harmony_encoding(HarmonyEncodingName.HARMONY_GPT_OSS)
+    encoder = _harmony_encoding()
     conversation = Conversation.from_messages(
         _harmony_messages(
             messages,

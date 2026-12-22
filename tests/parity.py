@@ -494,7 +494,7 @@ SCENARIOS = (
     _scenario(
         "text-parts",
         [
-            {"role": "system", "content": _text_parts("Be ", "brief.")},
+            {"role": "system", "content": _text_parts("Be ", "", "brief.")},
             {"role": "user", "content": _text_parts("What is ", "2+2?")},
         ],
         add_generation_prompt=True,
@@ -510,7 +510,7 @@ SCENARIOS = (
             },
             {
                 "role": "tool",
-                "content": _text_parts("20", "degrees"),
+                "content": _text_parts("20", "", "degrees"),
                 "tool_call_id": "call_1",
             },
         ],

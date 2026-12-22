@@ -445,7 +445,10 @@ def _as_vllm_does(
             p.get("type") == "text" for p in content
         ):
             if message["role"] == "tool" or not takes_text_parts:
-                message["content"] = "\n".join(part["text"] for part in content)
+                texts = [part["text"] for part in content]
+                if not takes_text_parts:
+                    texts = [text for text in texts if text]
+                message["content"] = "\n".join(texts)
     return messages
 
 

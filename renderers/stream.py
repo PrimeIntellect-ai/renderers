@@ -217,6 +217,7 @@ def as_vllm_does(message: Message, content_format: str) -> Message:
 
     Null content is empty. Several text parts are joined with newlines in a tool
     result, and in every message if the template doesn't know parts (``"string"``).
+    In that case vLLM drops empty parts first.
     """
     content = message.get("content")
     if content is None:
@@ -229,6 +230,8 @@ def as_vllm_does(message: Message, content_format: str) -> Message:
         )
     ):
         texts = [part.get("text") or "" for part in content]
+        if content_format == "string":
+            texts = [text for text in texts if text]
         return {**message, "content": "\n".join(texts)}
     return message
 

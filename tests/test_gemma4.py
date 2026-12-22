@@ -252,6 +252,14 @@ def test_parser_extracts_reasoning_and_multiple_typed_tool_calls():
     ]
 
 
+def test_parser_removes_the_thought_label_before_blank_lines():
+    """The newline after ``thought`` is one token with those that follow it."""
+    tokenizer, renderer = _gemma4()
+    text = "<|channel>thought\n\n  Hm.\n<channel|>Yes."
+    parsed = renderer.parse_response(tokenizer.encode(text, add_special_tokens=False))
+    assert (parsed.reasoning_content, parsed.content) == ("Hm.", "Yes.")
+
+
 def test_parser_recovers_prompt_opened_post_tool_reasoning():
     tokenizer, _ = _gemma4()
     renderer = Gemma4Renderer(tokenizer, Gemma4RendererConfig(enable_thinking=True))

@@ -72,6 +72,8 @@ _EMPTY_THINK = "<think>\n\n</think>\n\n"
 class Qwen3Renderer(TokenRenderer):
     """Deterministic message → token renderer for Qwen3 models."""
 
+    content_format = "string"
+
     _config_cls: type[BaseRendererConfig] = Qwen3RendererConfig
     _has_reasoning = True
 

@@ -406,7 +406,6 @@ class Gemma4Renderer(TokenRenderer):
         self._image = self._required_id("<|image|>")
         self._eoi = self._required_id("<image|>")
         self._model_prefix = self._encode("model\n")
-        self._thought_prefix = self._encode("thought\n")
 
     def _required_id(self, token: str) -> int:
         token_id = self._tokenizer.convert_tokens_to_ids(token)
@@ -953,20 +952,16 @@ class Gemma4Renderer(TokenRenderer):
         cursor = 0
         if ids and ids[0] == self._channel_start:
             channel_end = thought_end(1)
-            thought_start = 1
-            if ids[thought_start : thought_start + len(self._thought_prefix)] == (
-                self._thought_prefix
-            ):
-                thought_start += len(self._thought_prefix)
+            thought = ids[1:] if channel_end == -1 else ids[1:channel_end]
+            # As text: the newline can be one token with those that follow it.
+            reasoning = self._decode(thought).removeprefix("thought\n").strip()
             if channel_end == -1:
-                reasoning = self._decode(ids[thought_start:]).strip()
                 return ParsedResponse(
                     content="",
                     reasoning_content=reasoning,
                     tool_calls=[],
                     reasoning_complete=False,
                 )
-            reasoning = self._decode(ids[thought_start:channel_end]).strip()
             cursor = channel_end + int(ids[channel_end] == self._channel_end)
         elif prefilled_thinking:
             # After a tool response, the canonical generation prompt already

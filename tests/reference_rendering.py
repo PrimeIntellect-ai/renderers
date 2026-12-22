@@ -408,11 +408,58 @@ def _render_deepseek_v4_reference(
     return prompt
 
 
+@lru_cache(maxsize=1)
+def _takes_text_parts(tokenizer: Any) -> bool:
+    """Whether the chat template renders ``[{"type": "text", …}]`` like the text."""
+
+    def render(content: Any) -> Any:
+        messages = [{"role": "user", "content": content}]
+        return tokenizer.apply_chat_template(messages, tokenize=False)
+
+    try:
+        return render([{"type": "text", "text": "some text"}]) == render("some text")
+    except Exception:
+        return False
+
+
+def _as_vllm_does(
+    messages: list[dict[str, Any]],
+    *,
+    takes_text_parts: bool,
+    keeps_null: bool = False,
+) -> list:
+    """The messages as vLLM gives them to a chat template.
+
+    Null content is empty. The text parts of a tool result, and those of any
+    message if the template doesn't know parts, are joined with newlines.
+
+    ``keeps_null`` is a deliberate difference for DeepSeek V3. Its template
+    writes tool calls only next to null content, so with vLLM they are lost.
+    """
+    messages = copy.deepcopy(messages)
+    for message in messages:
+        content = message.get("content")
+        if content is None:
+            message["content"] = None if keeps_null else ""
+        elif isinstance(content, list) and all(
+            p.get("type") == "text" for p in content
+        ):
+            if message["role"] == "tool" or not takes_text_parts:
+                message["content"] = "\n".join(part["text"] for part in content)
+    return messages
+
+
 def _render_hugging_face(
     tokenizer: Any,
     messages: list[dict[str, Any]],
     **kwargs: Any,
 ) -> list[int]:
+    template = tokenizer.chat_template
+    messages = _as_vllm_does(
+        messages,
+        takes_text_parts=_takes_text_parts(tokenizer),
+        keeps_null="message['content'] is none" in str(template),
+    )
     result = tokenizer.apply_chat_template(
         messages,
         tokenize=True,
@@ -433,12 +480,10 @@ def _render_json_arguments(
 ) -> list[int]:
     """For templates that concatenate message fields and so need strings.
 
-    Tool-call arguments are passed as JSON text and null content as "".
+    Tool-call arguments are passed as JSON text.
     """
     messages = copy.deepcopy(messages)
     for message in messages:
-        if message.get("content") is None:
-            message["content"] = ""
         for call in message.get("tool_calls") or []:
             function = call["function"]
             if not isinstance(function["arguments"], str):
@@ -455,7 +500,7 @@ def _render_deepseek_v4(
 ) -> list[int]:
     kwargs = dict(kwargs)
     text = _render_deepseek_v4_reference(
-        messages,
+        _as_vllm_does(messages, takes_text_parts=True),
         tools=kwargs.pop("tools", None),
         add_generation_prompt=kwargs.pop("add_generation_prompt"),
         enable_thinking=kwargs.pop("enable_thinking", False),
@@ -501,6 +546,13 @@ def _harmony_messages(
         SystemContent,
     )
 
+    # vLLM passes each part on as a text of its own. Harmony puts them side by side.
+    messages = [
+        {**m, "content": "".join(part["text"] for part in m["content"])}
+        if isinstance(m.get("content"), list)
+        else m
+        for m in messages
+    ]
     effort = {
         "low": ReasoningEffort.LOW,
         "medium": ReasoningEffort.MEDIUM,

@@ -245,6 +245,7 @@ class _Builder:
 
 
 class Intellect4Renderer(TokenRenderer):
+    content_format = None
     config_class = Intellect4RendererConfig
     is_prefix_stable = True
     # ``bridge_to_next_turn`` takes ``previous_tool_call_ids``; callers that hold

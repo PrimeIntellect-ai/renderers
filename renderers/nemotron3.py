@@ -122,6 +122,8 @@ class Nemotron3Renderer(TokenRenderer):
     their own discriminator and differ only by the class-level hooks here.
     """
 
+    content_format = "string"
+
     @property
     def is_prefix_stable(self) -> bool:
         """Whether full renders preserve completed conversation prefixes."""
@@ -768,6 +770,8 @@ class Nemotron35Renderer(Nemotron3Renderer):
     ):
         super().__init__(tokenizer, config)
         self._image = self._try_token_id("<image>")
+        if self._image is not None:
+            self.content_format = "openai"
 
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:

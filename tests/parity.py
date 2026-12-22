@@ -219,6 +219,8 @@ MODEL_CATALOG = (
             "multiple-tool-calls",
             "multiple-tool-calls-content",
             "tool-response",
+            "tool-response-parts",
+            "tool-cycle-reasoning",
             "named-tool-response",
             "consecutive-tool-responses",
             "full-tool-cycle",
@@ -337,6 +339,10 @@ def _call(city: str, *, id: str | None = None) -> dict:
     if id is not None:
         call["id"] = id
     return call
+
+
+def _text_parts(*texts: str) -> list[dict]:
+    return [{"type": "text", "text": text} for text in texts]
 
 
 # Scenarios are deliberately renderer-agnostic. Renderer/template limitations
@@ -484,6 +490,46 @@ SCENARIOS = (
             },
         ],
         tools=TOOLS,
+    ),
+    _scenario(
+        "text-parts",
+        [
+            {"role": "system", "content": _text_parts("Be ", "brief.")},
+            {"role": "user", "content": _text_parts("What is ", "2+2?")},
+        ],
+        add_generation_prompt=True,
+    ),
+    _scenario(
+        "tool-response-parts",
+        [
+            {"role": "user", "content": "Weather in Paris?"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_call("Paris", id="call_1")],
+            },
+            {
+                "role": "tool",
+                "content": _text_parts("20", "degrees"),
+                "tool_call_id": "call_1",
+            },
+        ],
+        tools=TOOLS,
+    ),
+    _scenario(
+        "tool-cycle-reasoning",
+        [
+            {"role": "user", "content": "Weather in Paris?"},
+            {
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "I need the tool.",
+                "tool_calls": [_call("Paris", id="call_1")],
+            },
+            {"role": "tool", "content": "20", "tool_call_id": "call_1"},
+        ],
+        tools=TOOLS,
+        add_generation_prompt=True,
     ),
     _scenario(
         "multiple-tool-calls",
@@ -812,6 +858,7 @@ def scenario_is_valid(
             {
                 "multi-turn",
                 "tool-response",
+                "tool-response-parts",
                 "named-tool-response",
                 "consecutive-tool-responses",
                 "full-tool-cycle",

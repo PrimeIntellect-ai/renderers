@@ -10,6 +10,7 @@ from functools import lru_cache
 import pytest
 
 from renderers import (
+    DeepSeekR10528Renderer,
     DeepSeekR1Renderer,
     DeepSeekR1RendererConfig,
     DeepSeekV3Renderer,
@@ -134,6 +135,103 @@ def test_v3_emits_content_verbatim_ignoring_reasoning():
 
     assert got == expected
     assert "should be ignored" not in tok.decode(got)
+
+
+def _calls(*cities):
+    return {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": f"call_{i}",
+                "type": "function",
+                "function": {"name": "f", "arguments": f'{{"city": "{city}"}}'},
+            }
+            for i, city in enumerate(cities)
+        ],
+    }
+
+
+def test_v3_closes_every_tool_round():
+    """V3's own template leaves tool calls unclosed. Write them as R1-0528 does."""
+    tok, v3 = _v3()
+    results = [{"role": "tool", "content": c} for c in "AB"]
+    messages = [{"role": "user", "content": "q"}, _calls("Rome", "Oslo"), *results]
+    messages += [_calls("Bern"), results[0]]
+
+    def call(city):
+        return (
+            "<｜tool▁call▁begin｜>function<｜tool▁sep｜>f\n```json\n"
+            f'{{"city": "{city}"}}\n```<｜tool▁call▁end｜>'
+        )
+
+    def result(text):
+        return f"<｜tool▁output▁begin｜>{text}<｜tool▁output▁end｜>"
+
+    assert tok.decode(v3.render_ids(messages, add_generation_prompt=True)) == (
+        "<｜begin▁of▁sentence｜><｜User｜>q<｜Assistant｜>"
+        f"<｜tool▁calls▁begin｜>{call('Rome')}\n{call('Oslo')}<｜tool▁calls▁end｜>"
+        "<｜end▁of▁sentence｜>"
+        f"<｜tool▁outputs▁begin｜>{result('A')}\n{result('B')}<｜tool▁outputs▁end｜>"
+        f"<｜tool▁calls▁begin｜>{call('Bern')}<｜tool▁calls▁end｜><｜end▁of▁sentence｜>"
+        f"<｜tool▁outputs▁begin｜>{result('A')}<｜tool▁outputs▁end｜>"
+    )
+
+
+@pytest.mark.parametrize("name", ["DeepSeek-V3", "DeepSeek-R1", "DeepSeek-R1-0528"])
+def test_late_system_message_moves_to_the_front(name):
+    tok = load_tokenizer(f"deepseek-ai/{name}")
+    renderer = create_renderer(tok)
+    user, late = {"role": "user", "content": "q"}, {"role": "system", "content": "s"}
+    answer = {"role": "assistant", "content": "a"}
+    messages = [user, late, answer, user]
+    rendered = renderer.render(messages, add_generation_prompt=True)
+    assert rendered.token_ids == tok.apply_chat_template(
+        messages, add_generation_prompt=True, return_dict=False
+    )
+    assert renderer.render_order(messages) == [1, 0, 2, 3]
+    assert rendered.message_indices[1] == 1
+
+    # It changes the start of the prompt, so a bridge cannot append it.
+    prompt = renderer.render_ids([user], add_generation_prompt=True)
+    completion = tok.encode("a<｜end▁of▁sentence｜>", add_special_tokens=False)
+    assert renderer.bridge_to_next_turn(prompt, completion, [late]) is None
+
+
+@pytest.mark.parametrize("name", ["DeepSeek-V3", "DeepSeek-R1", "DeepSeek-R1-0528"])
+def test_every_system_message_owns_its_tokens(name):
+    tok = load_tokenizer(f"deepseek-ai/{name}")
+    messages = [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "q"},
+        {"role": "system", "content": "Be kind."},
+    ]
+    rendered = create_renderer(tok).render(messages)
+    assert rendered.token_ids == tok.apply_chat_template(messages, return_dict=False)
+    for i in (0, 2):
+        body = [
+            token
+            for token, owner, is_content in zip(
+                rendered.token_ids, rendered.message_indices, rendered.is_content
+            )
+            if owner == i and is_content
+        ]
+        assert tok.decode(body).strip() == messages[i]["content"]
+
+
+def test_r1_0528_does_not_prefill_reasoning():
+    tok = load_tokenizer("deepseek-ai/DeepSeek-R1-0528")
+    renderer = create_renderer(tok)
+    assert isinstance(renderer, DeepSeekR10528Renderer)
+    user = {"role": "user", "content": "q"}
+    prompt = renderer.render([user], add_generation_prompt=True)
+    assert tok.decode(prompt.token_ids).endswith("q<｜Assistant｜>")
+
+    # The marker opens the assistant turn: it belongs to it and is not sampled.
+    rendered = renderer.render([user, {"role": "assistant", "content": "a"}])
+    marker = len(prompt.token_ids) - 1
+    assert rendered.message_indices[marker] == 1
+    assert not rendered.sampled_mask[marker]
 
 
 def teardown_module():

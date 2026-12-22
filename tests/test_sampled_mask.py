@@ -104,12 +104,10 @@ def test_sampled_mask_assistant_role_tag_excluded(model_name, renderer):
         f"{model_name}: no tokens attributed to assistant message"
     )
     first_k = assistant_positions[0]
-    prefilled = renderer.render_ids(
-        msgs[:1], add_generation_prompt=True
-    ) != renderer.render_ids(msgs[:1])
+    prefilled = first_k < len(renderer.render_ids(msgs[:1], add_generation_prompt=True))
     assert rendered.sampled_mask[first_k] is not prefilled, (
         f"{model_name}: first assistant-attributed token at k={first_k} should be "
-        f"is_sampled={not prefilled} (generation prompt present: {prefilled})"
+        f"is_sampled={not prefilled} (part of the generation prompt: {prefilled})"
     )
 
     # At least one assistant-attributed token must be is_sampled=True

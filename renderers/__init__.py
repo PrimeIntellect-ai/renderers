@@ -48,6 +48,7 @@ from renderers.configs import (
     AutoRendererConfig,
     BaseRendererConfig,
     CustomRendererConfig,
+    DeepSeekR10528RendererConfig,
     DeepSeekR1RendererConfig,
     DeepSeekV3RendererConfig,
     DeepSeekV4RendererConfig,
@@ -101,6 +102,7 @@ if TYPE_CHECKING:
 # names on first attribute access, while ``renderers.base._populate_registry``
 # handles lazy registration for ``create_renderer``.
 _LAZY_EXPORTS: dict[str, str] = {
+    "DeepSeekR10528Renderer": "renderers.deepseek_r1",
     "DeepSeekR1Renderer": "renderers.deepseek_r1",
     "DeepSeekV3Renderer": "renderers.deepseek_v3",
     "DeepSeekV4Renderer": "renderers.deepseek_v4",
@@ -163,6 +165,8 @@ __all__ = [
     "Content",
     "ContentPart",
     "CustomRendererConfig",
+    "DeepSeekR10528Renderer",
+    "DeepSeekR10528RendererConfig",
     "DeepSeekR1Renderer",
     "DeepSeekR1RendererConfig",
     "DeepSeekV3Renderer",

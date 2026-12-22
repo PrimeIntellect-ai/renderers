@@ -206,6 +206,7 @@ MODEL_CATALOG = (
         bridge=False,
         excluded={"inline-thinking-history"},
     ),
+    # V3's template leaves tool calls unclosed or drops them.
     _model(
         "deepseek-ai/DeepSeek-V3",
         shared=False,
@@ -222,22 +223,10 @@ MODEL_CATALOG = (
             "multi-step-tool-cycle",
         },
     ),
-    _model(
-        "deepseek-ai/DeepSeek-R1",
-        shared=False,
-        roundtrip=False,
-        excluded={
-            "tool-call-content",
-            "tool-call-none",
-            "multiple-tool-calls",
-            "multiple-tool-calls-content",
-            "tool-response",
-            "named-tool-response",
-            "consecutive-tool-responses",
-            "full-tool-cycle",
-            "multi-step-tool-cycle",
-        },
-    ),
+    # From the second round on, R1's template drops the tokens that open the tool
+    # calls and results. R1-0528 fixed that.
+    _model("deepseek-ai/DeepSeek-R1", bridge=True, excluded={"multi-step-tool-cycle"}),
+    _model("deepseek-ai/DeepSeek-R1-0528", bridge=True),
     # DeepSeek V4 ships a Python encoder instead of a Jinja chat template.
     # tests/reference_rendering.py supplies its independent reference oracle.
     _model("deepseek-ai/DeepSeek-V4-Flash-0731", bridge=True),

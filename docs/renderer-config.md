@@ -55,7 +55,7 @@ product in `tests/test_parity.py`.
 | Nemotron-3 Ultra | `Nemotron3UltraRendererConfig` | `enable_thinking`, `truncate_history_thinking`, `medium_effort` | - |
 | Nemotron-3.5 Lightning | `Nemotron35RendererConfig` | `enable_thinking`, `truncate_history_thinking` | - |
 | DeepSeek V3 | `DeepSeekV3RendererConfig` | - | - |
-| DeepSeek R1 | `DeepSeekR1RendererConfig` | - | - |
+| DeepSeek R1 / R1-0528 | `DeepSeekR1RendererConfig` / `DeepSeekR10528RendererConfig` | - | - |
 | DeepSeek V4 Flash 0731 | `DeepSeekV4RendererConfig` | `enable_thinking`, `drop_thinking`, `reasoning_effort` | - |
 
 Configs are frozen value objects. To override a field, construct a new instance
@@ -145,7 +145,7 @@ the knobs its template actually exposes:
 | Hy3 | `preserved_thinking=True -> all`, else `tool_cycle` |
 | Kimi K2.5 / 2.6 | `thinking=False -> all`, else `tool_cycle` |
 | Nemotron-3 / 3.5 | `truncate_history_thinking=False -> all`; else `enable_thinking=False -> all`; else `tool_cycle` |
-| DeepSeek R1 | `template` |
+| DeepSeek R1 / R1-0528 | `template` |
 | DeepSeek V4 Flash 0731 | `enable_thinking=False` or `drop_thinking=False -> all`, else `tool_cycle` |
 | MiniMax M2 | `tool_cycle` |
 | DeepSeek V3, Qwen3-VL, Kimi K2, Laguna XS.2 / M.1 / XS-2.1 / S-2.1, Llama 3, Inkling, Inkling 2 | `all` |

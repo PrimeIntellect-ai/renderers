@@ -217,6 +217,7 @@ _TOOL_CALLS = {
 }
 _STRICT_TOOL_OPENERS = {
     "deepseek-r1",
+    "deepseek-r1-0528",
     "deepseek-v3",
     "gpt-oss",
     "hy3",

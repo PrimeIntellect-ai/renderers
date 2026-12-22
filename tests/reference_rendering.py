@@ -2,8 +2,9 @@
 
 The oracle is selected from the resolved renderer, not assumed to be Hugging
 Face ``apply_chat_template``. Most checkpoints currently route to that adapter,
-DeepSeek V4 routes to its shipped Python-encoder contract, and GPT-OSS routes to
-Harmony. ``render_reference`` is the single invocation path for all three.
+DeepSeek V4 routes to its shipped Python-encoder contract, GPT-OSS to Harmony,
+and Inkling to Thinking Machines' ``tml-renderers``. ``render_reference`` is the
+single invocation path for all of them.
 
 The compact DSV4 implementation below is deliberately test-side and independent
 of ``renderers.deepseek_v4``.  It mirrors the public chat/tool branches of the
@@ -22,7 +23,10 @@ from functools import lru_cache
 from types import MappingProxyType
 from typing import Any, Protocol
 
+import pytest
+
 from renderers.base import MODEL_RENDERER_MAP
+from renderers.configs import INKLING2_EFFORT_MAP
 
 
 DEEPSEEK_V4_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
@@ -628,12 +632,51 @@ def _render_harmony(
     return encoder.render_conversation_for_training(conversation)
 
 
+def _render_tml(
+    tokenizer: Any,
+    messages: list[dict[str, Any]],
+    **kwargs: Any,
+) -> list[int]:
+    tml = pytest.importorskip(
+        "tml_renderers", reason="Install tml-renderers==0.4.2 to run reference parity"
+    )
+    kwargs = dict(kwargs)
+    add_generation_prompt = kwargs.pop("add_generation_prompt")
+    tools = kwargs.pop("tools", None)
+    effort = kwargs.pop("reasoning_effort", 0.9)
+    if kwargs:
+        raise TypeError(f"Unsupported tml-renderers kwargs: {sorted(kwargs)}")
+
+    # It knows only one of the keys that ``apply_chat_template`` accepts.
+    messages = copy.deepcopy(messages)
+    for message in messages:
+        for key in ("thinking", "reasoning"):
+            value = message.pop(key, None)
+            if message.get("reasoning_content") is None and value is not None:
+                message["reasoning_content"] = value
+
+    first_generation = "Inkling-2" not in tokenizer.name_or_path
+    renderer = tml.renderers.Inkling if first_generation else tml.renderers.Inkling2
+    spans, _ = renderer(
+        effort=INKLING2_EFFORT_MAP[effort] if isinstance(effort, str) else effort
+    ).render_for_completion(
+        tml.chat.MessageList.from_openai_chat_dicts(messages, tools=tools or None)
+    )
+    ids = [token for span in spans for token in span.span.int_tokens]
+    # It leaves the first token of the turn to the model. Our prompt for the
+    # first generation contains it, as the chat template's does.
+    if add_generation_prompt and first_generation:
+        ids.append(tokenizer.convert_tokens_to_ids("<|message_model|>"))
+    return ids
+
+
 REFERENCE_ORACLES: Mapping[str, ReferenceOracle] = MappingProxyType(
     {
         "hugging-face": ReferenceOracle("hugging-face", _render_hugging_face),
         "json-arguments": ReferenceOracle("json-arguments", _render_json_arguments),
         "deepseek-v4": ReferenceOracle("deepseek-v4", _render_deepseek_v4),
         "harmony": ReferenceOracle("harmony", _render_harmony),
+        "tml-renderers": ReferenceOracle("tml-renderers", _render_tml),
     }
 )
 """All available reference implementations, keyed by stable oracle name."""
@@ -646,6 +689,8 @@ RENDERER_ORACLE_ROUTES: Mapping[str, str] = MappingProxyType(
         "deepseek-r1-0528": "json-arguments",
         "deepseek-v4": "deepseek-v4",
         "gpt-oss": "harmony",
+        "inkling": "tml-renderers",
+        "inkling-2": "tml-renderers",
     }
 )
 """Renderer families whose reference is not the plain Jinja template."""

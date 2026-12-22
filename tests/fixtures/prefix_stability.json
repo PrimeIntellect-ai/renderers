@@ -775,8 +775,18 @@
         "name": "inkling"
       },
       "scenario": "reused-tool-call-id",
-      "stable": false,
-      "reason": "A reused tool-call ID changes a historical tool response name."
+      "stable": true,
+      "reason": "A tool result is named after the closest earlier call with its ID."
+    },
+    {
+      "id": "inkling-2-default",
+      "model": "thinkingmachines/Inkling-2-Mini",
+      "config": {
+        "name": "inkling-2"
+      },
+      "scenario": "reused-tool-call-id",
+      "stable": true,
+      "reason": "A tool result is named after the closest earlier call with its ID."
     },
     {
       "id": "deepseek-v4-default-open-continuation",

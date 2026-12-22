@@ -243,19 +243,6 @@ def test_literal_delimiters_stay_text(tokenizer):
     assert tokenizer.decode(user_body) == body
 
 
-def test_unnamed_tool_result_joins_names_of_reused_call_id(tokenizer):
-    def call(name):
-        function = {"name": name, "arguments": {}}
-        return {"role": "assistant", "tool_calls": [{"id": "1", "function": function}]}
-
-    result = {"role": "tool", "tool_call_id": "1", "content": "Result"}
-    messages = [_USER, call("search"), result, call("open"), result]
-    rendered = create_renderer(tokenizer).render_ids(messages)
-
-    assert "<|message_tool|>searchopen<|content_text|>" in tokenizer.decode(rendered)
-    assert rendered == tokenizer.apply_chat_template(messages, return_dict=False)
-
-
 def test_empty_conversation_is_rejected(tokenizer):
     with pytest.raises(ValueError, match="No messages provided"):
         create_renderer(tokenizer).render([])

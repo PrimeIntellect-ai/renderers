@@ -157,6 +157,8 @@ def test_oracle_routes_resolve_to_registered_adapters():
         ("deepseek-ai/DeepSeek-V4-Flash-0731", "deepseek-v4"),
         ("openai/gpt-oss-20b", "harmony"),
         ("openai/gpt-oss-120b", "harmony"),
+        ("thinkingmachines/Inkling", "tml-renderers"),
+        ("thinkingmachines/Inkling-2-Mini", "tml-renderers"),
         ("unmapped/example", DEFAULT_REFERENCE_ORACLE),
     ),
 )

@@ -142,8 +142,9 @@ def extract_message_tool_names(messages: list[Message]) -> list[str | None]:
 
     For tool messages the name is taken from ``msg["name"]`` when set
     (caller-provided), otherwise recovered by joining
-    ``msg["tool_call_id"]`` against any prior assistant's
-    ``tool_calls[i].function.name`` in the same list. Tool messages
+    ``msg["tool_call_id"]`` against the closest earlier assistant's
+    ``tool_calls[i].function.name`` in the same list: some callers restart
+    their call IDs on every turn. Tool messages
     whose issuing assistant lives outside the provided list (e.g. on
     a :meth:`Renderer.bridge_to_next_turn` call where ``new_messages``
     covers only the new turn) resolve to ``None``.
@@ -170,28 +171,28 @@ def extract_message_tool_names(messages: list[Message]) -> list[str | None]:
     per-message — storing it per-token would duplicate the same
     string across every body token of the same tool message.
     """
-    lookup: dict[str, str] = {}
-    for m in messages:
-        if not isinstance(m, Mapping) or m.get("role") != "assistant":
-            continue
-        for tc in m.get("tool_calls") or []:
-            if not isinstance(tc, Mapping):
-                continue
-            tc_id = tc.get("id")
-            fn = tc.get("function")
-            tc_name = fn.get("name") if isinstance(fn, Mapping) else None
-            if isinstance(tc_id, str) and isinstance(tc_name, str):
-                lookup[tc_id] = tc_name
+    names: dict[str, str] = {}
     out: list[str | None] = []
     for m in messages:
-        if not isinstance(m, Mapping) or m.get("role") != "tool":
-            out.append(None)
-            continue
-        name = m.get("name")
-        if not (isinstance(name, str) and name):
-            tc_id = m.get("tool_call_id")
-            name = lookup.get(tc_id) if isinstance(tc_id, str) else None
-        out.append(name if isinstance(name, str) and name else None)
+        m = m if isinstance(m, Mapping) else {}
+        name = None
+        if m.get("role") == "tool":
+            name = m.get("name")
+            if not (isinstance(name, str) and name):
+                call_id = m.get("tool_call_id")
+                name = names.get(call_id) if isinstance(call_id, str) else None
+        elif m.get("role") == "assistant":
+            for call in m.get("tool_calls") or []:
+                if not isinstance(call, Mapping):
+                    continue
+                # A call may come without the "function" wrapper.
+                function = call.get("function")
+                if not isinstance(function, Mapping):
+                    function = call
+                call_id, call_name = call.get("id"), function.get("name")
+                if isinstance(call_id, str) and isinstance(call_name, str):
+                    names[call_id] = call_name
+        out.append(name or None)
     return out
 
 

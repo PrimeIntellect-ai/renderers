@@ -629,8 +629,7 @@ def reference_oracle_for_renderer(renderer_name: str) -> str:
 
 def reference_oracle_for_model(model_name: str) -> str:
     """Resolve a canonical model through the production renderer routing map."""
-    renderer_name = MODEL_RENDERER_MAP.get(model_name, "default")
-    return reference_oracle_for_renderer(renderer_name)
+    return reference_oracle_for_renderer(MODEL_RENDERER_MAP.get(model_name, ""))
 
 
 def render_reference(

@@ -245,7 +245,6 @@ class _Builder:
 
 class Intellect4Renderer:
     config_class = Intellect4RendererConfig
-    supports_tools = True
     is_prefix_stable = True
     # ``bridge_to_next_turn`` takes ``previous_tool_call_ids``; callers that hold
     # the previous assistant message should pass its tool-call IDs.

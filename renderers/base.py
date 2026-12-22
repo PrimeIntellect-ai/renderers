@@ -259,10 +259,8 @@ class RenderedTokens:
 
     Empty ``sampled_mask`` (``[]``) means the renderer doesn't provide
     this signal — consumers should fall back to attribution-only
-    masking. ``DefaultRenderer`` leaves it empty because the Jinja
-    template is opaque. Hand-coded renderers normally populate it; a
-    renderer whose sampled/scaffold boundary depends on character
-    attribution may leave it empty for an offsetless tokenizer.
+    masking. A renderer whose sampled/scaffold boundary depends on
+    character attribution may leave it empty for an offsetless tokenizer.
 
     ``is_content`` is a per-token signal generalizing the "scaffold vs
     body" distinction across all roles: ``True`` iff the token was
@@ -287,9 +285,8 @@ class RenderedTokens:
     ``message_role == "tool" AND is_content``.
 
     Empty ``is_content`` (``[]``) — like ``sampled_mask`` — means the
-    renderer doesn't provide the signal. ``DefaultRenderer`` leaves it
-    empty because its Jinja template is opaque; all renderers leave it
-    empty when the supplied tokenizer cannot return character offsets.
+    renderer doesn't provide the signal. Renderers leave it empty when
+    the supplied tokenizer cannot return character offsets.
 
     ``message_tool_names`` is the per-message tool function name list,
     parallel to ``message_roles`` (same length). For tool-role
@@ -352,8 +349,8 @@ class RenderedTokens:
         model, so they shouldn't enter the penalty. For roles the model
         never samples (``user``, ``tool``, ``system``), the
         ``sampled_only`` count is zero by construction. Renderers that
-        don't populate ``sampled_mask`` (``DefaultRenderer`` — the Jinja
-        template is opaque) return all zeros under ``sampled_only=True``.
+        don't populate ``sampled_mask`` return all zeros under
+        ``sampled_only=True``.
 
         ``n_messages`` defaults to ``len(self.message_roles)``, which
         every Renderer populates with the caller-relative message list
@@ -499,7 +496,7 @@ class RenderedTokens:
 
         Returns an empty dict when :attr:`is_content` or
         :attr:`message_roles` is empty (renderer didn't populate the
-        signal — e.g. ``DefaultRenderer`` or an offsetless tokenizer).
+        signal, e.g. for an offsetless tokenizer).
 
         Intended for selective loss masking: SFT on tool response
         bodies while RL acts only on assistant turns is the canonical
@@ -726,13 +723,6 @@ class OffsetTokenizer(Tokenizer, Protocol):
 
 
 @runtime_checkable
-class ChatTemplateTokenizer(Tokenizer, Protocol):
-    """Tokenizer surface required by :class:`DefaultRenderer`."""
-
-    def apply_chat_template(self, *args: Any, **kwargs: Any) -> Any: ...
-
-
-@runtime_checkable
 class Renderer(Protocol):
     """Owns message ↔ token conversion for a specific model family."""
 
@@ -877,10 +867,8 @@ class Renderer(Protocol):
         resolved thinking-retention bridge policy: ``"template"`` always
         re-renders, ``"tool_cycle"`` re-renders at a new user-query boundary,
         and ``"all"`` allows extension when the rest of the structural bridge
-        checks pass. Hand-coded renderers know their canonical close and
-        synthesise it on truncated priors;
-        DefaultRenderer always returns ``None`` because the template's
-        close is unknown.
+        checks pass. Most renderers synthesise their canonical close on
+        truncated priors.
         """
         ...
 
@@ -984,10 +972,8 @@ RENDERER_REGISTRY: dict[str, type] = {}
 # matching because models with the same architecture may ship different
 # chat templates (base vs instruct, tuned vs pretrained) — matching on
 # prefix silently routes them to a renderer that doesn't produce
-# template-parity output. Fine-tunes and renamed checkpoints MUST pass
-# ``renderer=<name>`` explicitly; the auto path falls back to
-# ``DefaultRenderer`` (which uses ``apply_chat_template`` verbatim) and
-# logs a loud INFO line with the chosen fallback.
+# template-parity output. Fine-tunes and renamed checkpoints MUST pass a
+# renderer config explicitly; the auto path raises for them.
 MODEL_RENDERER_MAP: dict[str, str] = {
     # Qwen3 — base and Instruct variants share the same chat template.
     "Qwen/Qwen3-0.6B": "qwen3",
@@ -1191,50 +1177,6 @@ def _require_transformers(feature: str) -> Any:
             f"{feature} requires Transformers. {_TRANSFORMERS_INSTALL_HINT}"
         ) from exc
     return transformers
-
-
-def _model_has_vision_config(model_name: str) -> bool:
-    """Return True if the HF config for ``model_name`` declares vision inputs.
-
-    Used by ``create_renderer`` to fail loudly on VLMs that miss the
-    ``MODEL_RENDERER_MAP`` exact-match lookup. DefaultRenderer silently
-    drops images (it only knows ``apply_chat_template`` + text tokens),
-    so a VLM falling back to it would produce token streams that don't
-    match what the trainer reconstructs — a class of bug the renderer
-    abstraction exists to prevent.
-
-    Returns False on remote/config failures so a flaky HF probe never blocks a
-    legitimate text-only fine-tune. When Transformers itself is unavailable,
-    however, auto-resolution cannot safely distinguish an unknown text model
-    from an unknown VLM; callers must install the extra or choose an explicit
-    renderer config.
-    """
-    try:
-        transformers = _require_transformers("Auto-resolving an unregistered model")
-    except ImportError as exc:
-        raise ImportError(
-            f"Cannot auto-resolve unregistered model {model_name!r} without "
-            "checking whether it is multimodal. Install "
-            "`renderers[transformers]`, or pass an explicit typed renderer "
-            "config such as `DefaultRendererConfig()` for a known text-only "
-            "model."
-        ) from exc
-    try:
-        cfg = transformers.AutoConfig.from_pretrained(
-            model_name, trust_remote_code=False
-        )
-    except Exception:
-        return False
-    # Most VLM configs nest a vision tower as ``vision_config`` (Qwen-VL,
-    # Llava, Gemma3, Idefics, MiniCPM-V, ...). A few use ``vision_tower``
-    # or expose a top-level ``image_token_id``; check those too.
-    if getattr(cfg, "vision_config", None) is not None:
-        return True
-    if getattr(cfg, "vision_tower", None) is not None:
-        return True
-    if getattr(cfg, "image_token_id", None) is not None:
-        return True
-    return False
 
 
 # Models whose tokenizer requires ``trust_remote_code=True`` AND a pinned
@@ -1469,7 +1411,6 @@ def _populate_registry():
     from renderers.deepseek_v3 import DeepSeekV3Renderer
     from renderers.deepseek_v4 import DeepSeekV4Renderer
     from renderers.deepseek_v41 import DeepSeekV41Renderer
-    from renderers.default import DefaultRenderer
     from renderers.gemma4 import Gemma4Renderer
     from renderers.glm5 import (
         GLM5Renderer,
@@ -1509,7 +1450,6 @@ def _populate_registry():
 
     RENDERER_REGISTRY.update(
         {
-            "default": DefaultRenderer,
             "qwen3": Qwen3Renderer,
             "prime-qwen3": PrimeQwen3Renderer,
             "qwen3-vl": Qwen3VLRenderer,
@@ -1557,28 +1497,23 @@ def create_renderer(
     """Create a Renderer from a typed config.
 
     Args:
-        tokenizer: An object satisfying :class:`Tokenizer`; the generic
-            fallback additionally requires :class:`ChatTemplateTokenizer`.
+        tokenizer: An object satisfying :class:`Tokenizer`.
         config: Typed renderer config — one of the variants of
             :data:`renderers.RendererConfig`. ``None`` defaults to
             :class:`AutoRendererConfig`, which resolves to a concrete
             renderer using ``tokenizer.name_or_path`` against
-            ``MODEL_RENDERER_MAP``. To enable structured-output parsing
-            on the default renderer, pass :class:`DefaultRendererConfig`
-            with ``tool_parser`` / ``reasoning_parser`` set. To override
-            template-control kwargs (e.g. ``enable_thinking``), pass
-            the specific :class:`Qwen3RendererConfig`,
-            :class:`GLM5RendererConfig` etc. and set those fields.
+            ``MODEL_RENDERER_MAP``. To override template-control kwargs
+            (e.g. ``enable_thinking``), pass the specific
+            :class:`Qwen3RendererConfig`, :class:`GLM5RendererConfig` etc.
+            and set those fields.
         chat_template_kwargs: Optional per-run chat-template kwargs. When
             ``config`` is auto/``None``, renderers first resolves the concrete
             config from ``tokenizer.name_or_path`` and then validates these
             kwargs against that config.
 
-    Selecting the auto-renderer for a model without a registered renderer
-    probes Hugging Face ``AutoConfig`` before falling back to
-    :class:`DefaultRenderer`, so unknown VLMs fail instead of silently dropping
-    media. Without the ``transformers`` extra, pass an explicit renderer config
-    for unregistered model names.
+    Auto-resolution raises for a model without a registered renderer: a wrong
+    chat template corrupts prompts and training data without any other error.
+    Pass a typed config for such a model, or a :class:`CustomRendererConfig`.
     """
     _populate_registry()
 
@@ -1643,17 +1578,9 @@ def merge_chat_template_kwargs(
         else config_cls
     )
     allowed = fields_cls.template_field_names()
-    if fields_cls._allow_opaque_template_kwargs:
-        reserved = frozenset(fields_cls.model_fields) - allowed - {"name"}
-        unsupported = frozenset(kwargs) & reserved
-    else:
-        unsupported = frozenset(kwargs) - allowed
+    unsupported = frozenset(kwargs) - allowed
     if unsupported:
-        allowed_text = (
-            "opaque Jinja kwargs"
-            if fields_cls._allow_opaque_template_kwargs
-            else ", ".join(sorted(allowed)) or "(none)"
-        )
+        allowed_text = ", ".join(sorted(allowed)) or "(none)"
         raise ValueError(
             f"Unsupported chat_template_kwargs for {config.name!r}: "
             f"{sorted(unsupported)}. Allowed: {allowed_text}. Pass "
@@ -1673,7 +1600,7 @@ def _resolve_renderer_config(
     *,
     chat_template_kwargs: Mapping[str, Any] | None = None,
 ) -> "RendererConfig":
-    """Resolve auto/default config and merge chat-template kwargs."""
+    """Resolve an auto config and merge chat-template kwargs."""
     from renderers.configs import AutoRendererConfig
 
     if config is None:
@@ -1703,63 +1630,26 @@ def _resolve_auto_config(
     matches, so silently mapping them would produce template-parity
     bugs. Set ``config=<typed renderer config>`` explicitly for those.
     """
-    from renderers.configs import DefaultRendererConfig, _config_class_for
+    from renderers.configs import _config_class_for
 
     model_name = getattr(tokenizer, "name_or_path", "")
     renderer_name = MODEL_RENDERER_MAP.get(model_name)
+    if renderer_name is None:
+        available = ", ".join(sorted(RENDERER_REGISTRY))
+        raise ValueError(
+            f"No renderer is registered for model {model_name!r}. If it keeps a "
+            "supported model's chat template, pass that renderer's config, e.g. "
+            "Qwen3RendererConfig() or name='qwen3'. If it has its own template, "
+            "write a renderer and pass CustomRendererConfig(import_path=...). "
+            f"Available renderers: {available}."
+        )
 
     preserve_carry = {}
     if auto.thinking_retention is not None:
         preserve_carry["thinking_retention"] = auto.thinking_retention
-
-    if renderer_name is not None:
-        cfg_cls = _config_class_for(renderer_name)
-        return merge_chat_template_kwargs(
-            cfg_cls(**preserve_carry),
-            chat_template_kwargs,
-        )
-
-    if chat_template_kwargs:
-        raise ValueError(
-            "AutoRendererConfig cannot apply chat_template_kwargs for unknown "
-            f"model {model_name!r}. Pass an explicit model-specific renderer "
-            "config, or use DefaultRendererConfig explicitly for opaque "
-            "apply_chat_template kwargs."
-        )
-
-    # No match. For VLMs this must be fatal: DefaultRenderer only knows
-    # ``apply_chat_template`` + text tokens, so it would silently drop
-    # images and produce a token stream the trainer can't reconstruct.
-    # Catch this at the renderer-selection seam — well before any
-    # rollout — so the failure mode is "config error at startup," not
-    # "mysterious KL divergence after 100 steps."
-    if model_name in MULTIMODAL_MODELS or _model_has_vision_config(model_name):
-        supported_vlms = sorted(MULTIMODAL_MODELS)
-        raise ValueError(
-            f"No multimodal renderer registered for {model_name!r}, and "
-            f"DefaultRenderer would silently drop images. Register a "
-            f"renderer in MODEL_RENDERER_MAP (currently supported VLMs: "
-            f"{supported_vlms}), or pass an explicit typed renderer "
-            f"config if you know what you're doing."
-        )
-
-    # Text-only fall back to default (apply_chat_template). For fine-tunes
-    # with customized chat templates this is the *correct* choice, so we
-    # don't warn. Note the pick at INFO and advertise the parser knobs.
-    if auto.thinking_retention is not None:
-        raise NotImplementedError(
-            "Auto-resolved DefaultRenderer can't selectively re-emit "
-            "dropped reasoning_content. Pass an explicit typed renderer "
-            "config (model-specific) if you need thinking_retention != "
-            "'template'."
-        )
-    logger.info(
-        "No model-specific renderer matched %r. Using DefaultRenderer "
-        "(apply_chat_template). Pass DefaultRendererConfig(tool_parser=..., "
-        "reasoning_parser=...) to enable structured output parsing.",
-        model_name or "<unnamed tokenizer>",
+    return merge_chat_template_kwargs(
+        _config_class_for(renderer_name)(**preserve_carry), chat_template_kwargs
     )
-    return DefaultRendererConfig()
 
 
 # ---------------------------------------------------------------------------
@@ -1860,8 +1750,7 @@ def build_training_sample(
     (``content_sft_roles={"tool"}``).
 
     Requires the renderer to populate ``is_content`` for the body-only
-    path to fire. Renderers that leave it empty (``DefaultRenderer``,
-    or hand-coded renderers that haven't been wired up yet) ignore
+    path to fire. Renderers that leave it empty ignore
     ``content_sft_roles`` silently — falling back to the original
     ``role_to_mask`` + ``sampled_mask`` behaviour.
 
@@ -1873,8 +1762,8 @@ def build_training_sample(
     stop token at all. No-op when the template already closes the turn
     in-message (ChatML ``<|im_end|>``, Llama ``<|eot_id|>``); where it
     fires, the output intentionally diverges from ``apply_chat_template``.
-    Ignored for renderers without ``sampled_mask`` (``DefaultRenderer``) —
-    the close of an opaque template can't be located reliably.
+    Ignored for renderers without ``sampled_mask``, where the close
+    can't be located reliably.
 
     ``message_loss_mask`` optionally selects messages for supervision with
     one boolean or integer 0/1 per message. It only restricts the existing
@@ -1936,8 +1825,7 @@ def build_training_sample(
             loss_mask.append(role_to_mask(msg))
 
     token_ids = list(rendered.token_ids)
-    # Requires sampled_mask (opaque templates hide the assistant close)
-    # and a final assistant message the role filter trains.
+    # Requires sampled_mask and a final assistant message the role filter trains.
     if (
         ensure_final_stop
         and has_sampled_info
@@ -2014,10 +1902,7 @@ def trim_to_turn_close(
     canonical close by passing ``synthesize_close`` (its token id).
     Otherwise the caller falls back to a fresh re-render.
 
-    Hand-coded renderers pass this helper a set they know describes their
-    turn boundaries. DefaultRenderer can't know its template's close, so
-    it doesn't call this — it returns ``None`` from ``bridge_to_next_turn``
-    unconditionally.
+    Renderers pass this helper the set of tokens that close their turns.
     """
     previous_ids = list(previous_prompt_ids) + list(previous_completion_ids)
     for idx in range(len(previous_ids) - 1, len(previous_prompt_ids) - 1, -1):

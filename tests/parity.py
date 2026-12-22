@@ -42,7 +42,7 @@ class ModelCase:
     def resolved_renderer(self) -> str:
         if self.renderer != "auto":
             return self.renderer
-        return MODEL_RENDERER_MAP.get(self.model, "default")
+        return MODEL_RENDERER_MAP[self.model]
 
     @property
     def oracle(self) -> str:
@@ -68,9 +68,7 @@ def _model(
         suites.add("roundtrip")
     if bridge:
         suites.add("bridge")
-    resolved_renderer = (
-        MODEL_RENDERER_MAP.get(model, "default") if renderer == "auto" else renderer
-    )
+    resolved_renderer = MODEL_RENDERER_MAP[model] if renderer == "auto" else renderer
     if reference_oracle_for_renderer(resolved_renderer) == "harmony":
         suites.discard("plain-parser")
         suites.discard("build-helpers")
@@ -292,12 +290,6 @@ MODEL_CATALOG = (
     _model("thinkingmachines/Inkling-Small", bridge=True),
     _model("thinkingmachines/Inkling-2-Small", bridge=True),
     _model("thinkingmachines/Inkling-2-Mini", bridge=True),
-    _model(
-        "Qwen/Qwen2.5-0.5B-Instruct",
-        renderer="default",
-        roundtrip=True,
-        bridge=False,
-    ),
 )
 
 # Registered renderers with no catalog checkpoint. INTELLECT-4 has no reference

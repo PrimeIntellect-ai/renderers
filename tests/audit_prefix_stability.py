@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from conftest import _load
-from renderers import DefaultRenderer, create_renderer
+from renderers import create_renderer
 from renderers.base import RENDERER_REGISTRY, _populate_registry
 from renderers.configs import _config_class_for
 
@@ -62,12 +62,10 @@ def test_prefix_stability_witness(case):
 
 def test_corpus_covers_builtin_renderers():
     _populate_registry()
-    assert {case["config"]["name"] for case in _CORPUS["cases"]} | {"default"} == set(
+    assert {case["config"]["name"] for case in _CORPUS["cases"]} == set(
         RENDERER_REGISTRY
     )
     assert len({case["id"] for case in _CORPUS["cases"]}) == len(_CORPUS["cases"])
-    # An opaque template is unknown; inventing a counterexample would be wrong.
-    assert DefaultRenderer(object()).is_prefix_stable is False
 
 
 def test_stability_uses_auto_resolved_template_kwargs():

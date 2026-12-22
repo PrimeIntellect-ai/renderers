@@ -88,17 +88,10 @@ Unknown kwargs, renderer-only fields, or kwargs that conflict with an explicit
 `thinking_retention` fail at construction. Renderer-only options remain valid
 when supplied through the typed config itself.
 
-Auto-resolution fails loudly for VLMs without an exact registered renderer.
-Text-only unknown models fall back to `DefaultRenderer`, unless
-`AutoRendererConfig(thinking_retention=...)` was set. The default renderer
-cannot implement selective bridge retention, so that combination raises.
-`AutoRendererConfig` with `chat_template_kwargs` also raises for unknown models,
-because renderers cannot validate those kwargs without a concrete renderer.
-Use an explicit model-specific config, or `DefaultRendererConfig(...)` when you
-intentionally want opaque `apply_chat_template` kwargs. Even for the default
-renderer, typed fields such as `tool_parser`, `reasoning_parser`, and
-`thinking_retention` must be passed through the config rather than through the
-opaque kwargs mapping.
+Auto-resolution raises for a model that is not in `MODEL_RENDERER_MAP`. If the
+model keeps a supported model's chat template, pass that renderer's config. If
+it has its own template, write a renderer and pass `CustomRendererConfig` (see
+the README's "Custom renderers").
 
 ## `thinking_retention`
 
@@ -167,34 +160,6 @@ GLM5RendererConfig(clear_thinking=False, thinking_retention="tool_cycle")
 Generation-only no-thinking knobs, such as `enable_thinking=False`, do not
 conflict with an explicit conservative `thinking_retention="tool_cycle"`. They
 only change the derived default when `thinking_retention` is unset.
-
-## `DefaultRendererConfig`
-
-`DefaultRenderer` wraps `tokenizer.apply_chat_template` for unsupported
-text-only models. Its config sets `extra="allow"` so unknown fields are
-forwarded as Jinja kwargs:
-
-```python
-from renderers import create_renderer, DefaultRendererConfig
-
-r = create_renderer(
-    tokenizer,
-    DefaultRendererConfig(
-        tool_parser="qwen3",
-        reasoning_parser="think",
-        enable_thinking=False,
-        custom_jinja_kwarg=True,
-    ),
-)
-```
-
-`tool_parser` and `reasoning_parser` configure `DefaultRenderer` itself. Every
-other extra field lands in `model_extra` and is forwarded to
-`apply_chat_template`.
-
-`DefaultRenderer` rejects explicit `thinking_retention` and the removed
-`preserve_*` flags. Its bridge always returns `None`, because the template's
-turn-close structure is opaque to the renderer.
 
 ## Downstream integration
 

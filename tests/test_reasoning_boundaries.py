@@ -95,7 +95,7 @@ def _thinking_stream(name, tok, renderer):
     )
 
 
-@pytest.mark.parametrize("name", sorted(set(_CASES) - {"llama-3", "default"}))
+@pytest.mark.parametrize("name", sorted(set(_CASES) - {"llama-3"}))
 @pytest.mark.parametrize("stop", [False, True])
 def test_every_reasoning_renderer_preserves_unfinished_reasoning(name, stop):
     tok, renderer = _renderer(name)
@@ -114,7 +114,7 @@ def test_every_reasoning_renderer_preserves_unfinished_reasoning(name, stop):
 
 
 @pytest.mark.parametrize(
-    "name", sorted(set(_CASES) - {"llama-3", "default"} - _NO_TRUNCATED_BRIDGE)
+    "name", sorted(set(_CASES) - {"llama-3"} - _NO_TRUNCATED_BRIDGE)
 )
 def test_every_reasoning_bridge_preserves_prefix_or_refuses_sampled_stop(name):
     tok, renderer = _renderer(name)
@@ -226,7 +226,7 @@ _STRICT_TOOL_OPENERS = {
 
 
 def test_every_reasoning_renderer_classifies_tool_openers():
-    reasoning_renderers = set(_CASES) - {"llama-3", "default"}
+    reasoning_renderers = set(_CASES) - {"llama-3"}
     assert reasoning_renderers == set(_TOOL_CALLS) | _STRICT_TOOL_OPENERS
     assert not set(_TOOL_CALLS) & _STRICT_TOOL_OPENERS
 
@@ -342,24 +342,6 @@ def test_later_reasoning_markers_follow_the_format_grammar(name):
     assert result.reasoning_content.startswith("unfinished reasoning")
 
 
-def test_default_renderer_uses_prompt_before_extracting_tool_drafts():
-    from renderers.configs import DefaultRendererConfig
-
-    tok, _ = _renderer("qwen3")
-    renderer = create_renderer(
-        tok, DefaultRendererConfig(tool_parser="qwen3", reasoning_parser="think")
-    )
-    prompt = _encode(tok, "<|im_start|>assistant\n<think>")
-    draft = _encode(
-        tok, 'Considering <tool_call>{"name":"example","arguments":{}}</tool_call>'
-    )
-    result = renderer.parse_response(draft, prompt_ids=prompt)
-    assert result.content == ""
-    assert "example" in result.reasoning_content
-    assert not result.tool_calls
-    assert result.reasoning_complete is False
-
-
 def test_empty_final_channel_is_not_unfinished_reasoning():
     tok, renderer = _renderer("qwen3.5")
     prompt = _encode(tok, "<|im_start|>assistant\n<think>")
@@ -413,33 +395,20 @@ def test_inkling_partial_reasoning_prefix_is_not_returned_as_content():
     assert closed.reasoning_complete is True
 
 
-@pytest.mark.parametrize(
-    "name", sorted((set(_CASES) - {"llama-3"} - _GLM) | {"default-think"})
-)
+@pytest.mark.parametrize("name", sorted(set(_CASES) - {"llama-3"} - _GLM))
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("origin", ["prompt", "completion", "closed_prompt", "both"])
 @pytest.mark.parametrize("ending_kind", ["truncated", "stopped", "closed"])
 def test_reasoning_markers_override_generation_mode(name, enabled, origin, ending_kind):
     """Generation settings must not hide reasoning actually present in the stream."""
-    if name in {"default", "default-think"}:
-        from renderers.configs import DefaultRendererConfig
-
-        tok, _ = _renderer("qwen3")
-        renderer = create_renderer(
-            tok,
-            DefaultRendererConfig(
-                reasoning_parser="think" if name == "default-think" else None
-            ),
-        )
-    else:
-        tok, original = _renderer(name)
-        updates = {}
-        for key in ("enable_thinking", "thinking"):
-            if key in type(original.config).model_fields:
-                updates[key] = enabled
-        if name == "hy3":
-            updates["reasoning_effort"] = "high" if enabled else "no_think"
-        renderer = create_renderer(tok, original.config.model_copy(update=updates))
+    tok, original = _renderer(name)
+    updates = {}
+    for key in ("enable_thinking", "thinking"):
+        if key in type(original.config).model_fields:
+            updates[key] = enabled
+    if name == "hy3":
+        updates["reasoning_effort"] = "high" if enabled else "no_think"
+    renderer = create_renderer(tok, original.config.model_copy(update=updates))
 
     opening, ending = {
         "gpt-oss": (
@@ -491,7 +460,7 @@ def test_reasoning_markers_override_generation_mode(name, enabled, origin, endin
     "name",
     sorted(
         set(_CASES)
-        - {"llama-3", "gpt-oss", "gemma4", "inkling", "inkling-2", "default"}
+        - {"llama-3", "gpt-oss", "gemma4", "inkling", "inkling-2"}
         - _REOPENING_TAGS
     ),
 )
@@ -538,37 +507,9 @@ def test_late_think_markers_stay_content(name, closed):
     assert parsed.reasoning_complete is True
 
 
-@pytest.mark.parametrize("reasoning_parser", [None, "think"])
-@pytest.mark.parametrize(
-    "literal",
-    [
-        "Before<think>literal",
-        "Before<think>literal</think>After",
-        "Before</think>After",
-    ],
-)
-def test_default_renderer_preserves_late_think_markers(reasoning_parser, literal):
-    from renderers.configs import DefaultRendererConfig
-
-    tok, _ = _renderer("qwen3")
-    renderer = create_renderer(
-        tok, DefaultRendererConfig(reasoning_parser=reasoning_parser)
-    )
-    parsed = renderer.parse_response(_encode(tok, literal), prompt_ids=[])
-    assert parsed.content == literal
-    assert parsed.reasoning_content is None
-    assert parsed.reasoning_complete is not False
-
-
 @pytest.mark.parametrize("name", sorted(_CASES))
 def test_missing_and_empty_prompt_are_self_contained(name):
-    if name == "default":
-        from renderers.configs import DefaultRendererConfig
-
-        tok, _ = _renderer("qwen3")
-        renderer = create_renderer(tok, DefaultRendererConfig())
-    else:
-        tok, renderer = _renderer(name)
+    tok, renderer = _renderer(name)
     bare = _encode(tok, "Answer")
     expected = renderer.parse_response(bare, prompt_ids=[])
     if name in _REOPENING_TAGS:
@@ -582,7 +523,7 @@ def test_missing_and_empty_prompt_are_self_contained(name):
     assert renderer.parse_response(bare) == expected
     assert renderer.parse_response(bare, prompt_ids=None) == expected
 
-    if name not in {"llama-3", "default"}:
+    if name != "llama-3":
         prompt, incomplete, closed = _thinking_stream(name, tok, renderer)
         # Missing context is equivalent for both closed and truncated streams.
         for sampled in (incomplete, incomplete + closed):

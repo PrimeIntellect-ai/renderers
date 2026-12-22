@@ -641,11 +641,6 @@ async def generate(
     pass. ``None`` when the caller passed pre-built ``prompt_ids``
     without attribution.
     """
-    if tools and not getattr(renderer, "supports_tools", True):
-        raise ValueError(
-            f"{type(renderer).__name__} does not support tools. "
-            "Choose a model-specific renderer instead of the default fallback."
-        )
     if not process_multimodal and not getattr(
         renderer, "supports_process_multimodal", False
     ):

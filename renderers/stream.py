@@ -220,9 +220,10 @@ def as_vllm_does(message: Message, content_format: str) -> Message:
     In that case vLLM drops empty parts first.
     """
     content = message.get("content")
+    changed = message.copy()
     if content is None:
-        return {**message, "content": ""}
-    if (
+        changed["content"] = ""
+    elif (
         isinstance(content, list)
         and (content_format == "string" or message.get("role") == "tool")
         and all(
@@ -232,8 +233,8 @@ def as_vllm_does(message: Message, content_format: str) -> Message:
         texts = [part.get("text") or "" for part in content]
         if content_format == "string":
             texts = [text for text in texts if text]
-        return {**message, "content": "\n".join(texts)}
-    return message
+        changed["content"] = "\n".join(texts)
+    return changed
 
 
 class TokenRenderer:

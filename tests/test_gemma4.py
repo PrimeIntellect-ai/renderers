@@ -5,7 +5,7 @@ from functools import lru_cache
 import pytest
 from parity import models_for
 
-from renderers import Gemma4Renderer, create_renderer
+from renderers import Gemma4Renderer, create_renderer, render_order
 from renderers.base import MODEL_RENDERER_MAP, MULTIMODAL_MODELS
 from renderers.configs import Gemma4RendererConfig
 from tests.model_assets import load_test_tokenizer as load_tokenizer
@@ -258,6 +258,26 @@ def test_parser_removes_the_thought_label_before_blank_lines():
     text = "<|channel>thought\n\n  Hm.\n<channel|>Yes."
     parsed = renderer.parse_response(tokenizer.encode(text, add_special_tokens=False))
     assert (parsed.reasoning_content, parsed.content) == ("Hm.", "Yes.")
+
+
+def test_the_thought_label_is_never_reasoning():
+    tokenizer, renderer = _gemma4()
+    ids = tokenizer.encode("<|channel>thought\nHm.", add_special_tokens=False)
+    reasoning = [
+        renderer.parse_response(ids[:n]).reasoning_content for n in range(1, 5)
+    ]
+    assert reasoning == ["", "", "", "Hm"]
+
+
+def test_no_order_if_results_split_a_message():
+    _, renderer = _gemma4()
+    call = {"id": "a", "function": {"name": "weather", "arguments": {}}}
+    message = {"role": "assistant", "content": "", "tool_calls": [call]}
+    result = {"role": "tool", "tool_call_id": "a", "content": "sunny"}
+    user = {"role": "user", "content": "Weather?"}
+    assert render_order(renderer, [user, message, result]) == [0, 1, 2]
+    message = {**message, "content": "Let me check."}
+    assert render_order(renderer, [user, message, result]) is None
 
 
 def test_parser_recovers_prompt_opened_post_tool_reasoning():

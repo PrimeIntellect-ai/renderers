@@ -20,7 +20,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
-from types import MappingProxyType
+from importlib import import_module
+from importlib.util import find_spec
+from types import MappingProxyType, ModuleType
 from typing import Any, Protocol
 
 import pytest
@@ -630,14 +632,19 @@ def _render_harmony(
     return encoder.render_conversation_for_training(conversation)
 
 
+def import_tml_renderers() -> ModuleType:
+    """Skip the test if it isn't installed, but fail if it can't be imported."""
+    if find_spec("tml_renderers") is None:
+        pytest.skip("Install tml-renderers==0.4.2 to compare with it")
+    return import_module("tml_renderers")
+
+
 def _render_tml(
     tokenizer: Any,
     messages: list[dict[str, Any]],
     **kwargs: Any,
 ) -> list[int]:
-    tml = pytest.importorskip(
-        "tml_renderers", reason="Install tml-renderers==0.4.2 to run reference parity"
-    )
+    tml = import_tml_renderers()
     kwargs = dict(kwargs)
     add_generation_prompt = kwargs.pop("add_generation_prompt")
     tools = kwargs.pop("tools", None)

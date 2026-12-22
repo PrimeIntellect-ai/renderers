@@ -25,8 +25,6 @@ from renderers.base import (
     RenderedTokens,
     ToolSpec,
     Tokenizer,
-    _content_mask_or_empty,
-    extract_message_tool_names,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -34,11 +32,12 @@ from renderers.base import (
 )
 from renderers.configs import KimiK2RendererConfig
 from renderers.parsing import parse_kimi_k2
+from renderers.stream import TokenRenderer, TokenStream
 
 _DEFAULT_SYSTEM = "You are Kimi, an AI assistant created by Moonshot AI."
 
 
-class KimiK2Renderer:
+class KimiK2Renderer(TokenRenderer):
     """Deterministic message → token renderer for Kimi K2 models.
 
     Kimi K2's chat template doesn't read any thinking-related variable —
@@ -75,18 +74,6 @@ class KimiK2Renderer:
         self._tool_call_begin = self._token_id("<|tool_call_begin|>")
         self._tool_call_argument_begin = self._token_id("<|tool_call_argument_begin|>")
         self._tool_call_end = self._token_id("<|tool_call_end|>")
-
-    def _token_id(self, token: str) -> int:
-        tid = self._tokenizer.convert_tokens_to_ids(token)
-        assert isinstance(tid, int) and tid != self._tokenizer.unk_token_id, (
-            f"Special token {token!r} not found in tokenizer vocabulary"
-        )
-        return tid
-
-    def _encode(self, text: str) -> list[int]:
-        if not text:
-            return []
-        return self._tokenizer.encode(text, add_special_tokens=False)
 
     def _ensure_system_message(
         self, messages: list[Message]
@@ -181,36 +168,7 @@ class KimiK2Renderer:
                 return -1
             return i - n_injected_before[i]
 
-        token_ids: list[int] = []
-        indices: list[int] = []
-        sampled: list[bool] = []
-        content_mask: list[bool] = []
-
-        def emit_ids(
-            ids: list[int], msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            token_ids.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
-
-        def emit_special(
-            token_id: int, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            token_ids.append(token_id)
-            indices.append(msg_idx)
-            sampled.append(is_sampled)
-            content_mask.append(is_content)
-
-        def emit_text(
-            text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            emit_ids(
-                self._encode(text),
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=is_content,
-            )
+        out = TokenStream(self._tokenizer)
 
         # Compute last non-tool-call assistant index to determine thinking preservation
         last_plain_assistant_idx = -1
@@ -246,36 +204,32 @@ class KimiK2Renderer:
             body_is_content = oi >= 0
 
             if role == "system":
-                emit_special(self._im_system, oi, is_sampled=False, is_content=False)
-                emit_text(
-                    msg.get("name") or "system", oi, is_sampled=False, is_content=False
-                )
-                emit_special(self._im_middle, oi, is_sampled=False, is_content=False)
-                emit_text(content, oi, is_sampled=False, is_content=body_is_content)
-                emit_special(self._im_end, oi, is_sampled=False, is_content=False)
+                out.special(self._im_system, oi)
+                out.text(msg.get("name") or "system", oi)
+                out.special(self._im_middle, oi)
+                out.text(content, oi, is_content=body_is_content)
+                out.special(self._im_end, oi)
                 # Jinja emits a literal newline only after the auto-injected
                 # system's <|im_end|> (see _ensure_system_message's contract).
                 if i == auto_system_idx:
-                    emit_text("\n", oi, is_sampled=False, is_content=False)
+                    out.text("\n", oi)
 
             elif role == "tool_declare":
                 # The tool_declare body is the tools JSON — recoverable
                 # from the caller's ``tools`` argument, so we treat it as
                 # scaffold (consistent with Qwen3's tools-header block).
-                emit_special(self._im_system, oi, is_sampled=False, is_content=False)
-                emit_text("tool_declare", oi, is_sampled=False, is_content=False)
-                emit_special(self._im_middle, oi, is_sampled=False, is_content=False)
-                emit_text(content, oi, is_sampled=False, is_content=False)
-                emit_special(self._im_end, oi, is_sampled=False, is_content=False)
+                out.special(self._im_system, oi)
+                out.text("tool_declare", oi)
+                out.special(self._im_middle, oi)
+                out.text(content, oi)
+                out.special(self._im_end, oi)
 
             elif role == "user":
-                emit_special(self._im_user, oi, is_sampled=False, is_content=False)
-                emit_text(
-                    msg.get("name") or "user", oi, is_sampled=False, is_content=False
-                )
-                emit_special(self._im_middle, oi, is_sampled=False, is_content=False)
-                emit_text(content, oi, is_sampled=False, is_content=body_is_content)
-                emit_special(self._im_end, oi, is_sampled=False, is_content=False)
+                out.special(self._im_user, oi)
+                out.text(msg.get("name") or "user", oi)
+                out.special(self._im_middle, oi)
+                out.text(content, oi, is_content=body_is_content)
+                out.special(self._im_end, oi)
 
             elif role == "assistant":
                 # Kimi strips reasoning from historical assistant turns and
@@ -285,60 +239,38 @@ class KimiK2Renderer:
                     last_plain_assistant_idx == -1 or i >= last_plain_assistant_idx
                 )
                 self._render_assistant(
+                    out,
                     msg,
                     oi,
                     content,
                     is_last_turn=is_last_turn,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                 )
 
             elif role == "tool":
                 self._render_tool(
+                    out,
                     msg,
                     oi,
                     content,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                 )
 
             else:
                 # Unknown role: use system-style formatting. Not a sampled
                 # assistant turn — every token is template-injected from the
                 # caller's POV, so is_sampled=False across the whole emission.
-                emit_special(self._im_system, oi, is_sampled=False, is_content=False)
-                emit_text(role, oi, is_sampled=False, is_content=False)
-                emit_special(self._im_middle, oi, is_sampled=False, is_content=False)
-                emit_text(content, oi, is_sampled=False, is_content=body_is_content)
-                emit_special(self._im_end, oi, is_sampled=False, is_content=False)
+                out.special(self._im_system, oi)
+                out.text(role, oi)
+                out.special(self._im_middle, oi)
+                out.text(content, oi, is_content=body_is_content)
+                out.special(self._im_end, oi)
 
         # Generation prompt
         if add_generation_prompt:
-            emit_special(self._im_assistant, -1, is_sampled=False, is_content=False)
-            emit_text("assistant", -1, is_sampled=False, is_content=False)
-            emit_special(self._im_middle, -1, is_sampled=False, is_content=False)
+            out.special(self._im_assistant)
+            out.text("assistant")
+            out.special(self._im_middle)
 
-        return RenderedTokens(
-            token_ids=token_ids,
-            message_indices=indices,
-            sampled_mask=sampled,
-            is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-            message_roles=[m.get("role") or "" for m in caller_messages],
-            message_tool_names=extract_message_tool_names(caller_messages),
-        )
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
-            messages,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
-        ).token_ids
+        return out.rendered(caller_messages)
 
     def parse_response(
         self,
@@ -414,43 +346,7 @@ class KimiK2Renderer:
         if previous_ids is None:
             return None
 
-        ext: list[int] = []
-        ext_indices: list[int] = []
-        ext_sampled: list[bool] = []
-        ext_content: list[bool] = []
-
-        # Bridge populates ``message_indices`` (relative to ``new_messages``)
-        # and ``sampled_mask`` (uniformly ``False`` — every token the
-        # bridge emits is template scaffolding for the next prompt, not
-        # something the model sampled). ``is_content`` follows the same
-        # rules as in :meth:`render` so consumers can walk the trajectory
-        # and read each step's own body mask. Downstream consumers can
-        # run :meth:`RenderedTokens.tokens_per_message` on the bridge
-        # output to get per-new-message token counts without re-rendering.
-        def emit_special(
-            token_id: int,
-            msg_idx: int = -1,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            ext.append(token_id)
-            ext_indices.append(msg_idx)
-            ext_sampled.append(is_sampled)
-            ext_content.append(is_content)
-
-        def emit_text(
-            text: str,
-            msg_idx: int = -1,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            ids = self._encode(text)
-            ext.extend(ids)
-            ext_indices.extend([msg_idx] * len(ids))
-            ext_sampled.extend([is_sampled] * len(ids))
-            ext_content.extend([is_content] * len(ids))
+        out = TokenStream(self._tokenizer, previous_ids)
 
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
@@ -470,54 +366,42 @@ class KimiK2Renderer:
                 content = "".join(parts)
 
             if role == "user":
-                emit_special(self._im_user, i)
-                emit_text(msg.get("name") or "user", i)
-                emit_special(self._im_middle, i)
-                emit_text(content, i, is_content=True)
-                emit_special(self._im_end, i)
+                out.special(self._im_user, i)
+                out.text(msg.get("name") or "user", i)
+                out.special(self._im_middle, i)
+                out.text(content, i, is_content=True)
+                out.special(self._im_end, i)
             elif role == "system":
-                emit_special(self._im_system, i)
-                emit_text(msg.get("name") or "system", i)
-                emit_special(self._im_middle, i)
-                emit_text(content, i, is_content=True)
-                emit_special(self._im_end, i)
+                out.special(self._im_system, i)
+                out.text(msg.get("name") or "system", i)
+                out.special(self._im_middle, i)
+                out.text(content, i, is_content=True)
+                out.special(self._im_end, i)
             elif role == "tool":
                 self._render_tool(
+                    out,
                     msg,
                     i,
                     content,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                 )
             else:
                 return None
 
         # Generation prompt.
-        emit_special(self._im_assistant, -1)
-        emit_text("assistant", -1)
-        emit_special(self._im_middle, -1)
+        out.special(self._im_assistant)
+        out.text("assistant")
+        out.special(self._im_middle)
 
-        total_len = len(previous_ids) + len(ext)
-        return RenderedTokens(
-            token_ids=previous_ids + ext,
-            message_indices=[-1] * len(previous_ids) + ext_indices,
-            sampled_mask=[False] * total_len,
-            is_content=_content_mask_or_empty(
-                self._tokenizer, [False] * len(previous_ids) + ext_content
-            ),
-            message_roles=[m.get("role") or "" for m in new_messages],
-            message_tool_names=extract_message_tool_names(new_messages),
-        )
+        return out.rendered(new_messages)
 
     def _render_assistant(
         self,
+        out: TokenStream,
         msg: Message,
         msg_idx: int,
         content: str,
         *,
         is_last_turn: bool,
-        emit_special,
-        emit_text,
     ) -> None:
         # ``<|im_assistant|>assistant<|im_middle|>`` is template-injected
         # scaffolding — at inference the chat template emits these as the
@@ -526,11 +410,9 @@ class KimiK2Renderer:
         # with what the model would actually have produced. ``is_content``
         # is also False here — the role tag isn't part of any message's
         # body, on any role.
-        emit_special(self._im_assistant, msg_idx, is_sampled=False, is_content=False)
-        emit_text(
-            msg.get("name") or "assistant", msg_idx, is_sampled=False, is_content=False
-        )
-        emit_special(self._im_middle, msg_idx, is_sampled=False, is_content=False)
+        out.special(self._im_assistant, msg_idx)
+        out.text(msg.get("name") or "assistant", msg_idx)
+        out.special(self._im_middle, msg_idx)
 
         # Kimi K2's Jinja template has no reasoning-content support: the
         # assistant turn renders its ``content`` verbatim, including any
@@ -540,12 +422,12 @@ class KimiK2Renderer:
         # On assistant tokens, ``is_content == sampled_mask`` by construction
         # — every sampled token is body, every scaffold token isn't.
         _ = is_last_turn
-        emit_text(content, msg_idx, is_sampled=True, is_content=True)
+        out.text(content, msg_idx, is_sampled=True, is_content=True)
 
         # Tool calls — model-sampled markup carrying caller / model body.
         tool_calls = msg.get("tool_calls") or []
         if tool_calls:
-            emit_special(
+            out.special(
                 self._tool_calls_section_begin,
                 msg_idx,
                 is_sampled=True,
@@ -564,27 +446,27 @@ class KimiK2Renderer:
                 # caller to provide an id in ``functions.{name}:{idx}`` form
                 # (that's where the Kimi parser recovers the function name).
                 tc_id = tc.get("id") or ""
-                emit_special(
+                out.special(
                     self._tool_call_begin,
                     msg_idx,
                     is_sampled=True,
                     is_content=True,
                 )
-                emit_text(tc_id, msg_idx, is_sampled=True, is_content=True)
-                emit_special(
+                out.text(tc_id, msg_idx, is_sampled=True, is_content=True)
+                out.special(
                     self._tool_call_argument_begin,
                     msg_idx,
                     is_sampled=True,
                     is_content=True,
                 )
-                emit_text(args_str, msg_idx, is_sampled=True, is_content=True)
-                emit_special(
+                out.text(args_str, msg_idx, is_sampled=True, is_content=True)
+                out.special(
                     self._tool_call_end,
                     msg_idx,
                     is_sampled=True,
                     is_content=True,
                 )
-            emit_special(
+            out.special(
                 self._tool_calls_section_end,
                 msg_idx,
                 is_sampled=True,
@@ -594,16 +476,14 @@ class KimiK2Renderer:
         # ``<|im_end|>`` is the model's stop signal — it samples this to
         # end its turn, so it is part of the sampled stream (and the
         # assistant's body).
-        emit_special(self._im_end, msg_idx, is_sampled=True, is_content=True)
+        out.special(self._im_end, msg_idx, is_sampled=True, is_content=True)
 
     def _render_tool(
         self,
+        out: TokenStream,
         msg: Message,
         msg_idx: int,
         content: str,
-        *,
-        emit_special,
-        emit_text,
     ) -> None:
         # Tool messages are conversation history injected by the runtime
         # between assistant turns — the model never samples any of these
@@ -619,12 +499,12 @@ class KimiK2Renderer:
         name = msg.get("name") or "tool"
         tool_call_id = msg.get("tool_call_id") or ""
 
-        emit_special(self._im_system, msg_idx, is_sampled=False, is_content=False)
-        emit_text(name, msg_idx, is_sampled=False, is_content=False)
-        emit_special(self._im_middle, msg_idx, is_sampled=False, is_content=False)
+        out.special(self._im_system, msg_idx)
+        out.text(name, msg_idx)
+        out.special(self._im_middle, msg_idx)
         for token_id, is_content in attribute_text_segments(
             self._tokenizer,
             [(f"## Return of {tool_call_id}\n", False), (content, True)],
         ):
-            emit_special(token_id, msg_idx, is_sampled=False, is_content=is_content)
-        emit_special(self._im_end, msg_idx, is_sampled=False, is_content=False)
+            out.special(token_id, msg_idx, is_content=is_content)
+        out.special(self._im_end, msg_idx)

@@ -52,6 +52,7 @@ from renderers.base import (
     should_rerender_for_thinking_retention,
 )
 from renderers.configs import MuseGlimmerRendererConfig
+from renderers.stream import TokenRenderer
 
 _IMAGE_TYPES = ("image", "image_url")
 _UNSUPPORTED_MEDIA_TYPES = ("video", "video_url", "audio", "audio_url", "input_audio")
@@ -247,7 +248,7 @@ class _TokenStream:
         )
 
 
-class MuseGlimmerRenderer:
+class MuseGlimmerRenderer(TokenRenderer):
     """Deterministic message → token renderer for Muse Glimmer (ATEM)."""
 
     _config_cls = MuseGlimmerRendererConfig
@@ -283,13 +284,6 @@ class MuseGlimmerRenderer:
         self._eot = self._token_id("<|eot|>")
         self._eom = self._token_id("<|eom|>")
         self._patch = self._token_id("<|patch|>")
-
-    def _token_id(self, token: str) -> int:
-        tid = self._tokenizer.convert_tokens_to_ids(token)
-        assert isinstance(tid, int) and tid != self._tokenizer.unk_token_id, (
-            f"Special token {token!r} not found in tokenizer vocabulary"
-        )
-        return tid
 
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:

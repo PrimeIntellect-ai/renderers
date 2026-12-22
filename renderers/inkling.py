@@ -50,7 +50,6 @@ from renderers.base import (
     RenderedTokens,
     ToolSpec,
     Tokenizer,
-    _content_mask_or_empty,
     _require_transformers,
     extract_message_tool_names,
     message_reasoning,
@@ -62,6 +61,7 @@ from renderers.base import (
 from renderers.configs import INKLING_EFFORT_MAP, InklingRendererConfig
 from renderers.parsing import parse_inkling
 from renderers.qwen3_vl import _image_hash, _load_pil_image, _store_image
+from renderers.stream import TokenRenderer, TokenStream, merge_mm_data
 
 # Content-part ``type`` values the template maps to each modality. Untyped
 # parts (``type`` absent) are treated as text — matching the Jinja template's
@@ -165,7 +165,7 @@ def _audio_hash(wav: np.ndarray, sampling_rate: int) -> str:
     return h.hexdigest()
 
 
-class InklingRenderer:
+class InklingRenderer(TokenRenderer):
     """Deterministic renderer for both Thinking Machines Inkling checkpoints.
 
     Text / tools / reasoning render to byte-parity with
@@ -239,19 +239,6 @@ class InklingRenderer:
     # ------------------------------------------------------------------
     # Token / processor helpers
     # ------------------------------------------------------------------
-
-    def _token_id(self, token: str) -> int:
-        tid = self._tokenizer.convert_tokens_to_ids(token)
-        assert isinstance(tid, int) and tid != self._tokenizer.unk_token_id, (
-            f"Special token {token!r} not found in tokenizer vocabulary"
-        )
-        return tid
-
-    def _try_token_id(self, token: str) -> int | None:
-        tid = self._tokenizer.convert_tokens_to_ids(token)
-        if not isinstance(tid, int) or tid == self._tokenizer.unk_token_id:
-            return None
-        return tid
 
     def _encode_ordinary(self, text: str) -> list[int]:
         if not text:
@@ -338,30 +325,10 @@ class InklingRenderer:
         if not messages:
             raise ValueError("No messages provided.")
 
-        tokens: list[int] = []
-        indices: list[int] = []
-        sampled: list[bool] = []
-        content_mask: list[bool] = []
+        out = TokenStream(self._tokenizer, encode=self._encode_ordinary)
         mm_hashes: dict[str, list[str]] = {}
         mm_placeholders: dict[str, list[PlaceholderRange]] = {}
         mm_items: dict[str, list[dict[str, Any]]] = {}
-
-        def emit_special(
-            token_id: int, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            tokens.append(token_id)
-            indices.append(msg_idx)
-            sampled.append(is_sampled)
-            content_mask.append(is_content)
-
-        def emit_text(
-            text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            ids = self._encode_ordinary(text)
-            tokens.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
 
         def emit_image(
             part: Any,
@@ -373,20 +340,20 @@ class InklingRenderer:
         ) -> None:
             pil = _load_inkling_image(part)
             h = _image_hash(pil)
-            out, num_patches = self._process_image(pil, h)
+            features, num_patches = self._process_image(pil, h)
             role_open()
-            emit_special(
+            out.special(
                 self._content_image,
                 msg_idx,
                 is_sampled=is_sampled,
                 is_content=marker_is_content,
             )
-            offset = len(tokens)
+            offset = len(out.token_ids)
             for _ in range(num_patches):
-                emit_special(
+                out.special(
                     self._image_pad, msg_idx, is_sampled=is_sampled, is_content=True
                 )
-            emit_special(
+            out.special(
                 self._end_message,
                 msg_idx,
                 is_sampled=is_sampled,
@@ -397,7 +364,7 @@ class InklingRenderer:
                 PlaceholderRange(offset=offset, length=num_patches)
             )
             mm_items.setdefault("image", []).append(
-                {"pixel_values": out["pixel_values"]}
+                {"pixel_values": features["pixel_values"]}
             )
 
         def emit_audio(
@@ -412,24 +379,24 @@ class InklingRenderer:
             processed = self._process_audio(wav, sr)
             n_frames = int(processed["audio_input_ids_mask"][0].sum())
             role_open()
-            emit_special(
+            out.special(
                 self._content_audio_input,
                 msg_idx,
                 is_sampled=is_sampled,
                 is_content=marker_is_content,
             )
-            offset = len(tokens)
+            offset = len(out.token_ids)
             for _ in range(n_frames):
-                emit_special(
+                out.special(
                     self._audio_pad, msg_idx, is_sampled=is_sampled, is_content=True
                 )
-            emit_special(
+            out.special(
                 self._audio_end,
                 msg_idx,
                 is_sampled=is_sampled,
                 is_content=marker_is_content,
             )
-            emit_special(
+            out.special(
                 self._end_message,
                 msg_idx,
                 is_sampled=is_sampled,
@@ -450,38 +417,35 @@ class InklingRenderer:
 
         # ── Tools declaration (first, before the effort line) ──
         if tools:
-            self._emit_tools(tools, emit_special, emit_text)
+            self._emit_tools(out, tools)
 
         # ── Message loop; effort emitted once before the first non-system ──
         effort_emitted = False
         for i, msg in enumerate(messages):
             role = msg.get("role", "")
             if not effort_emitted and role != "system":
-                self._emit_effort(emit_special, emit_text)
+                self._emit_effort(out)
                 effort_emitted = True
 
             if role == "assistant":
-                self._render_assistant(
-                    msg, i, emit_special, emit_text, emit_image, emit_audio
-                )
+                self._render_assistant(out, msg, i, emit_image, emit_audio)
             elif role == "tool":
-                self._render_tool(msg, i, tool_names[i], emit_special, emit_text)
+                self._render_tool(out, msg, i, tool_names[i])
             elif role in ("system", "user"):
                 role_id = (
                     self._message_system if role == "system" else self._message_user
                 )
 
                 def role_open(_role_id=role_id, _i=i):
-                    emit_special(_role_id, _i, is_sampled=False, is_content=False)
+                    out.special(_role_id, _i)
 
                 self._emit_content(
+                    out,
                     msg.get("content"),
                     i,
                     role_open=role_open,
                     is_sampled=False,
                     marker_is_content=False,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                     emit_image=emit_image,
                     emit_audio=emit_audio,
                 )
@@ -489,40 +453,16 @@ class InklingRenderer:
                 raise ValueError(f"Unknown message role: {role!r}")
 
         if not effort_emitted:
-            self._emit_effort(emit_special, emit_text)
+            self._emit_effort(out)
 
         # ── Generation prompt ──
         if add_generation_prompt:
-            emit_special(self._message_model, -1, is_sampled=False, is_content=False)
+            out.special(self._message_model)
 
-        mm_data: MultiModalData | None = None
-        if mm_hashes or mm_placeholders or mm_items:
-            mm_data = MultiModalData(
-                mm_hashes=mm_hashes,
-                mm_placeholders=mm_placeholders,
-                mm_items=mm_items,
-            )
-
-        return RenderedTokens(
-            token_ids=tokens,
-            message_indices=indices,
-            sampled_mask=sampled,
-            is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-            message_roles=[m.get("role") or "" for m in messages],
-            message_tool_names=tool_names,
-            multi_modal_data=mm_data,
+        return out.rendered(
+            messages,
+            multi_modal_data=merge_mm_data(None, mm_hashes, mm_placeholders, mm_items),
         )
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
-            messages, tools=tools, add_generation_prompt=add_generation_prompt
-        ).token_ids
 
     def parse_response(
         self,
@@ -565,18 +505,13 @@ class InklingRenderer:
     # Per-message emitters (shared by render + bridge)
     # ------------------------------------------------------------------
 
-    def _emit_effort(self, emit_special, emit_text) -> None:
-        emit_special(self._message_system, -1, is_sampled=False, is_content=False)
-        emit_special(self._content_text, -1, is_sampled=False, is_content=False)
-        emit_text(
-            "Thinking effort level: " + _format_effort_number(self._effort_num),
-            -1,
-            is_sampled=False,
-            is_content=False,
-        )
-        emit_special(self._end_message, -1, is_sampled=False, is_content=False)
+    def _emit_effort(self, out: TokenStream) -> None:
+        out.special(self._message_system)
+        out.special(self._content_text)
+        out.text("Thinking effort level: " + _format_effort_number(self._effort_num))
+        out.special(self._end_message)
 
-    def _emit_tools(self, tools, emit_special, emit_text) -> None:
+    def _emit_tools(self, out: TokenStream, tools) -> None:
         specs: list[dict[str, Any]] = []
         for tool in tools:
             fn = tool.get("function", tool) if isinstance(tool, dict) else tool
@@ -594,22 +529,21 @@ class InklingRenderer:
         tools_json = json.dumps(
             specs, sort_keys=True, separators=(",", ":"), ensure_ascii=False
         )
-        emit_special(self._message_system, -1, is_sampled=False, is_content=False)
-        emit_text("tool_declare", -1, is_sampled=False, is_content=False)
-        emit_special(self._content_xml, -1, is_sampled=False, is_content=False)
-        emit_text(tools_json, -1, is_sampled=False, is_content=False)
-        emit_special(self._end_message, -1, is_sampled=False, is_content=False)
+        out.special(self._message_system)
+        out.text("tool_declare")
+        out.special(self._content_xml)
+        out.text(tools_json)
+        out.special(self._end_message)
 
     def _emit_content(
         self,
+        out: TokenStream,
         content: Content | None,
         msg_idx: int,
         *,
         role_open,
         is_sampled: bool,
         marker_is_content: bool,
-        emit_special,
-        emit_text,
         emit_image,
         emit_audio,
     ) -> None:
@@ -623,15 +557,15 @@ class InklingRenderer:
         False for user/system, where markers are scaffold)."""
         if isinstance(content, str):
             role_open()
-            emit_special(
+            out.special(
                 self._content_text,
                 msg_idx,
                 is_sampled=is_sampled,
                 is_content=marker_is_content,
             )
             if content:
-                emit_text(content, msg_idx, is_sampled=is_sampled, is_content=True)
-            emit_special(
+                out.text(content, msg_idx, is_sampled=is_sampled, is_content=True)
+            out.special(
                 self._end_message,
                 msg_idx,
                 is_sampled=is_sampled,
@@ -644,15 +578,15 @@ class InklingRenderer:
             kind, data = _classify_part(part)
             if kind == "text":
                 role_open()
-                emit_special(
+                out.special(
                     self._content_text,
                     msg_idx,
                     is_sampled=is_sampled,
                     is_content=marker_is_content,
                 )
                 if data:
-                    emit_text(data, msg_idx, is_sampled=is_sampled, is_content=True)
-                emit_special(
+                    out.text(data, msg_idx, is_sampled=is_sampled, is_content=True)
+                out.special(
                     self._end_message,
                     msg_idx,
                     is_sampled=is_sampled,
@@ -679,24 +613,24 @@ class InklingRenderer:
                     "Video parts are not supported by InklingRenderer."
                 )
 
-    def _render_tool(self, msg, msg_idx, inline_name, emit_special, emit_text) -> None:
+    def _render_tool(self, out: TokenStream, msg, msg_idx, inline_name) -> None:
         """Tool response: ``<|message_tool|>{name?}<|content_text|>{content}<|end_message|>``.
 
         The name (resolved from ``msg['name']`` or the matching prior
         assistant tool-call id) is structural routing info, so it is scaffold.
         Only string content is rendered — the template drops list content in
         tool messages."""
-        emit_special(self._message_tool, msg_idx, is_sampled=False, is_content=False)
+        out.special(self._message_tool, msg_idx)
         if inline_name:
-            emit_text(inline_name, msg_idx, is_sampled=False, is_content=False)
-        emit_special(self._content_text, msg_idx, is_sampled=False, is_content=False)
+            out.text(inline_name, msg_idx)
+        out.special(self._content_text, msg_idx)
         content = msg.get("content")
         if isinstance(content, str) and content:
-            emit_text(content, msg_idx, is_sampled=False, is_content=True)
-        emit_special(self._end_message, msg_idx, is_sampled=False, is_content=False)
+            out.text(content, msg_idx, is_content=True)
+        out.special(self._end_message, msg_idx)
 
     def _render_assistant(
-        self, msg, msg_idx, emit_special, emit_text, emit_image, emit_audio
+        self, out: TokenStream, msg, msg_idx, emit_image, emit_audio
     ) -> None:
         """Assistant turn: optional reasoning block, content block(s), tool-call
         blocks, then the ``<|content_model_end_sampling|>`` close.
@@ -715,31 +649,28 @@ class InklingRenderer:
         def model_tag():
             nonlocal first
             if first:
-                emit_special(
-                    self._message_model, msg_idx, is_sampled=False, is_content=False
-                )
+                out.special(self._message_model, msg_idx)
                 first = False
             else:
-                emit_special(
+                out.special(
                     self._message_model, msg_idx, is_sampled=True, is_content=True
                 )
 
         if reasoning:
             model_tag()
-            emit_special(
+            out.special(
                 self._content_thinking, msg_idx, is_sampled=True, is_content=True
             )
-            emit_text(reasoning, msg_idx, is_sampled=True, is_content=True)
-            emit_special(self._end_message, msg_idx, is_sampled=True, is_content=True)
+            out.text(reasoning, msg_idx, is_sampled=True, is_content=True)
+            out.special(self._end_message, msg_idx, is_sampled=True, is_content=True)
 
         self._emit_content(
+            out,
             content,
             msg_idx,
             role_open=model_tag,
             is_sampled=True,
             marker_is_content=True,
-            emit_special=emit_special,
-            emit_text=emit_text,
             emit_image=emit_image,
             emit_audio=emit_audio,
         )
@@ -748,22 +679,22 @@ class InklingRenderer:
             name, args = self._tool_call_name_args(tc)
             model_tag()
             if name:
-                emit_text(name, msg_idx, is_sampled=True, is_content=True)
-            emit_special(
+                out.text(name, msg_idx, is_sampled=True, is_content=True)
+            out.special(
                 self._content_invoke_tool_json,
                 msg_idx,
                 is_sampled=True,
                 is_content=True,
             )
-            emit_text(
+            out.text(
                 self._invoke_json(name, args),
                 msg_idx,
                 is_sampled=True,
                 is_content=True,
             )
-            emit_special(self._end_message, msg_idx, is_sampled=True, is_content=True)
+            out.special(self._end_message, msg_idx, is_sampled=True, is_content=True)
 
-        emit_special(
+        out.special(
             self._content_model_end_sampling, msg_idx, is_sampled=True, is_content=True
         )
 
@@ -884,50 +815,30 @@ class InklingRenderer:
         if previous_ids is None:
             return None
 
-        tokens: list[int] = list(previous_ids)
-        indices: list[int] = [-1] * len(previous_ids)
-        sampled: list[bool] = [False] * len(previous_ids)
-        content_mask: list[bool] = [False] * len(previous_ids)
+        out = TokenStream(self._tokenizer, previous_ids, encode=self._encode_ordinary)
         new_hashes: dict[str, list[str]] = {}
         new_placeholders: dict[str, list[PlaceholderRange]] = {}
         new_items: dict[str, list[dict[str, Any]]] = {}
-
-        def emit_special(
-            token_id: int, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            tokens.append(token_id)
-            indices.append(msg_idx)
-            sampled.append(is_sampled)
-            content_mask.append(is_content)
-
-        def emit_text(
-            text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            ids = self._encode_ordinary(text)
-            tokens.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
 
         def emit_image(
             part, msg_idx, role_open, *, is_sampled, marker_is_content
         ) -> None:
             pil = _load_inkling_image(part)
             h = _image_hash(pil)
-            out, num_patches = self._process_image(pil, h)
+            features, num_patches = self._process_image(pil, h)
             role_open()
-            emit_special(
+            out.special(
                 self._content_image,
                 msg_idx,
                 is_sampled=is_sampled,
                 is_content=marker_is_content,
             )
-            offset = len(tokens)
+            offset = len(out.token_ids)
             for _ in range(num_patches):
-                emit_special(
+                out.special(
                     self._image_pad, msg_idx, is_sampled=is_sampled, is_content=True
                 )
-            emit_special(
+            out.special(
                 self._end_message,
                 msg_idx,
                 is_sampled=is_sampled,
@@ -938,7 +849,7 @@ class InklingRenderer:
                 PlaceholderRange(offset=offset, length=num_patches)
             )
             new_items.setdefault("image", []).append(
-                {"pixel_values": out["pixel_values"]}
+                {"pixel_values": features["pixel_values"]}
             )
 
         def emit_audio(
@@ -948,24 +859,24 @@ class InklingRenderer:
             processed = self._process_audio(wav, sr)
             n_frames = int(processed["audio_input_ids_mask"][0].sum())
             role_open()
-            emit_special(
+            out.special(
                 self._content_audio_input,
                 msg_idx,
                 is_sampled=is_sampled,
                 is_content=marker_is_content,
             )
-            offset = len(tokens)
+            offset = len(out.token_ids)
             for _ in range(n_frames):
-                emit_special(
+                out.special(
                     self._audio_pad, msg_idx, is_sampled=is_sampled, is_content=True
                 )
-            emit_special(
+            out.special(
                 self._audio_end,
                 msg_idx,
                 is_sampled=is_sampled,
                 is_content=marker_is_content,
             )
-            emit_special(
+            out.special(
                 self._end_message,
                 msg_idx,
                 is_sampled=is_sampled,
@@ -986,70 +897,36 @@ class InklingRenderer:
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
             if role == "tool":
-                self._render_tool(msg, i, tool_names[i], emit_special, emit_text)
+                self._render_tool(out, msg, i, tool_names[i])
             elif role in ("system", "user"):
                 role_id = (
                     self._message_system if role == "system" else self._message_user
                 )
 
                 def role_open(_role_id=role_id, _i=i):
-                    emit_special(_role_id, _i, is_sampled=False, is_content=False)
+                    out.special(_role_id, _i)
 
                 self._emit_content(
+                    out,
                     msg.get("content"),
                     i,
                     role_open=role_open,
                     is_sampled=False,
                     marker_is_content=False,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                     emit_image=emit_image,
                     emit_audio=emit_audio,
                 )
             else:
                 return None
 
-        emit_special(self._message_model, -1, is_sampled=False, is_content=False)
+        out.special(self._message_model)
 
-        # Merge carried-forward mm_data (prior turns) with this turn's items.
-        # Copy the per-modality lists (not just the outer dict) so appending
-        # this turn's items never mutates the caller's previous_multi_modal_data.
-        merged_hashes = (
-            {k: list(v) for k, v in previous_multi_modal_data.mm_hashes.items()}
-            if previous_multi_modal_data
-            else {}
-        )
-        merged_placeholders = (
-            {k: list(v) for k, v in previous_multi_modal_data.mm_placeholders.items()}
-            if previous_multi_modal_data
-            else {}
-        )
-        merged_items = (
-            {k: list(v) for k, v in previous_multi_modal_data.mm_items.items()}
-            if previous_multi_modal_data
-            else {}
-        )
-        for modality, vals in new_hashes.items():
-            merged_hashes.setdefault(modality, []).extend(vals)
-        for modality, vals in new_placeholders.items():
-            merged_placeholders.setdefault(modality, []).extend(vals)
-        for modality, vals in new_items.items():
-            merged_items.setdefault(modality, []).extend(vals)
-
-        mm_data: MultiModalData | None = None
-        if merged_hashes or merged_placeholders or merged_items:
-            mm_data = MultiModalData(
-                mm_hashes=merged_hashes,
-                mm_placeholders=merged_placeholders,
-                mm_items=merged_items,
-            )
-
-        return RenderedTokens(
-            token_ids=tokens,
-            message_indices=indices,
-            sampled_mask=sampled,
-            is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-            message_roles=[m.get("role") or "" for m in new_messages],
-            message_tool_names=tool_names,
-            multi_modal_data=mm_data,
+        return out.rendered(
+            new_messages,
+            multi_modal_data=merge_mm_data(
+                previous_multi_modal_data,
+                new_hashes,
+                new_placeholders,
+                new_items,
+            ),
         )

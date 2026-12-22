@@ -15,6 +15,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from itertools import groupby
+from collections.abc import Callable
 from typing import Any
 
 from renderers.base import (
@@ -24,8 +25,6 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    _content_mask_or_empty,
-    attribute_text_segments,
     extract_message_tool_names,
     message_reasoning,
     reject_assistant_in_extension,
@@ -39,6 +38,7 @@ from renderers.configs import (
     GLM53RendererConfig,
 )
 from renderers.parsing import parse_glm
+from renderers.stream import TokenRenderer, TokenStream
 
 _TOOLS_HEADER = (
     "\n# Tools\n\n"
@@ -76,7 +76,7 @@ def _tool_contents(content: Any) -> list[Any]:
     return [content]
 
 
-class GLM5Renderer:
+class GLM5Renderer(TokenRenderer):
     """Deterministic message → token renderer for GLM-5 models."""
 
     @property
@@ -136,18 +136,6 @@ class GLM5Renderer:
         self._arg_value = self._token_id("<arg_value>")
         self._arg_value_end = self._token_id("</arg_value>")
 
-    def _token_id(self, token: str) -> int:
-        tid = self._tokenizer.convert_tokens_to_ids(token)
-        assert isinstance(tid, int) and tid != self._tokenizer.unk_token_id, (
-            f"Special token {token!r} not found in tokenizer vocabulary"
-        )
-        return tid
-
-    def _encode(self, text: str) -> list[int]:
-        if not text:
-            return []
-        return self._tokenizer.encode(text, add_special_tokens=False)
-
     @staticmethod
     def _visible_text(content: Any) -> str:
         if content is None:
@@ -164,21 +152,15 @@ class GLM5Renderer:
             return "".join(parts)
         return str(content)
 
-    def _emit_body(
-        self, content: Any, msg_idx: int, *, emit_special, emit_text
-    ) -> None:
+    def _emit_body(self, out: TokenStream, content: Any, msg_idx: int) -> None:
         """Emit a system, user or tool message body. Renderers for models that
         read images in the conversation override this to place the media."""
-        emit_text(
-            self._visible_text(content), msg_idx, is_sampled=False, is_content=True
-        )
+        out.text(self._visible_text(content), msg_idx, is_content=True)
 
     def _emit_tool_body(
-        self, content: Any, msg_idx: int, *, tools, emit_special, emit_text
+        self, out: TokenStream, content: Any, msg_idx: int, *, tools
     ) -> None:
-        self._emit_body(
-            content, msg_idx, emit_special=emit_special, emit_text=emit_text
-        )
+        self._emit_body(out, content, msg_idx)
 
     @staticmethod
     def _prompt_tools(tools: list[ToolSpec]) -> list[ToolSpec]:
@@ -210,64 +192,26 @@ class GLM5Renderer:
         if not messages:
             raise ValueError("No messages provided.")
 
-        tokens: list[int] = []
-        indices: list[int] = []
-        sampled: list[bool] = []
-        content_mask: list[bool] = []
-
-        def emit_special(
-            token_id: int, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            tokens.append(token_id)
-            indices.append(msg_idx)
-            sampled.append(is_sampled)
-            content_mask.append(is_content)
-
-        def emit_text(
-            text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            ids = self._encode(text)
-            tokens.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
-
-        def emit_text_segments(
-            segments: list[tuple[str, bool]], msg_idx: int, *, is_sampled: bool
-        ) -> None:
-            """Tokenize concatenated segments as one BPE pass; per-token
-            ``is_content`` follows each token's source segment.
-
-            Lets call sites express "this wrap + this body, joined the
-            same way as the chat template, but attributed separately"
-            without splitting the encode call (which could shift BPE
-            merges at the boundary)."""
-            for tok_id, is_content in attribute_text_segments(
-                self._tokenizer, segments
-            ):
-                tokens.append(tok_id)
-                indices.append(msg_idx)
-                sampled.append(is_sampled)
-                content_mask.append(is_content)
+        out = TokenStream(self._tokenizer)
 
         # ── Prefix ──────────────────────────────────────────────────
         # ``[gMASK]<sop>`` is unconditional template scaffolding at the
         # very start of the stream — the model never samples these and
         # they are not part of any message body.
-        emit_special(self._gmask, -1, is_sampled=False, is_content=False)
-        emit_special(self._sop, -1, is_sampled=False, is_content=False)
+        out.special(self._gmask)
+        out.special(self._sop)
 
         # ── Tools in system prompt ──────────────────────────────────
         # The tools-header block is all scaffold by design — the tools
         # dict is recoverable from the ``tools`` argument; don't
         # re-attribute the embedded JSON specs as message body.
         if tools:
-            emit_special(self._system, -1, is_sampled=False, is_content=False)
+            out.special(self._system)
             tool_text = _TOOLS_HEADER
             for tool in self._prompt_tools(tools):
                 tool_text += self._format_tool_spec(tool) + "\n"
             tool_text += _TOOLS_FOOTER
-            emit_text(tool_text, -1, is_sampled=False, is_content=False)
+            out.text(tool_text)
 
         # ── Compute last_user_index ─────────────────────────────────
         last_ui = self._last_user_index(messages)
@@ -282,37 +226,33 @@ class GLM5Renderer:
             closes_assistant_turn = i > 0 and messages[i - 1]["role"] == "assistant"
 
             if role == "system":
-                emit_special(self._system, i, is_sampled=False, is_content=False)
+                out.special(self._system, i)
                 self._emit_body(
+                    out,
                     msg.get("content", ""),
                     i,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                 )
 
             elif role == "user":
-                emit_special(
+                out.special(
                     self._user,
                     i - 1 if closes_assistant_turn else i,
                     is_sampled=closes_assistant_turn,
                     is_content=closes_assistant_turn,
                 )
                 self._emit_body(
+                    out,
                     msg.get("content", ""),
                     i,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                 )
 
             elif role == "assistant":
                 self._render_assistant(
+                    out,
                     msg,
                     i,
                     content,
                     last_ui,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
-                    emit_text_segments=emit_text_segments,
                 )
 
             elif role == "tool":
@@ -321,12 +261,10 @@ class GLM5Renderer:
                         self._tool_results(messages, i)
                     ):
                         self._render_tool(
+                            out,
                             tool_idx,
                             tool_content,
                             tools=tools,
-                            emit_special=emit_special,
-                            emit_text=emit_text,
-                            emit_text_segments=emit_text_segments,
                             starts_block=position == 0,
                             closing_assistant_index=(
                                 i - 1
@@ -340,26 +278,19 @@ class GLM5Renderer:
         # sampling starts — the model continues from these, never emits
         # them. Always is_sampled=False / is_content=False.
         if add_generation_prompt:
-            self._emit_generation_prompt(emit_special)
+            self._emit_generation_prompt(out.special)
 
-        return RenderedTokens(
-            token_ids=tokens,
-            message_indices=indices,
-            sampled_mask=sampled,
-            is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-            message_roles=[m.get("role") or "" for m in messages],
-            message_tool_names=extract_message_tool_names(messages),
-        )
+        return out.rendered(messages)
 
-    def _emit_generation_prompt(self, emit_special) -> None:
+    def _emit_generation_prompt(self, emit_special: Callable[..., None]) -> None:
         """Generation prompt: ``<|assistant|><think>`` when thinking is on, or
         ``<|assistant|></think>`` when ``enable_thinking=False``. A subclass can
         override this to prefill a different prompt."""
-        emit_special(self._assistant, -1, is_sampled=False, is_content=False)
+        emit_special(self._assistant)
         if getattr(self.config, "enable_thinking", True):
-            emit_special(self._think, -1, is_sampled=False, is_content=False)
+            emit_special(self._think)
         else:
-            emit_special(self._think_end, -1, is_sampled=False, is_content=False)
+            emit_special(self._think_end)
 
     @staticmethod
     def _ordered_tool_indices(messages: list[Message], block_start: int) -> list[int]:
@@ -394,19 +325,6 @@ class GLM5Renderer:
                     return None
                 order.extend(owners)
         return order
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
-            messages,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
-        ).token_ids
 
     def parse_response(
         self,
@@ -479,57 +397,7 @@ class GLM5Renderer:
 
         last_prev = previous_ids[-1]
 
-        ext: list[int] = []
-        ext_indices: list[int] = []
-        ext_sampled: list[bool] = []
-        ext_content: list[bool] = []
-
-        # Bridge populates ``message_indices`` (relative to ``new_messages``)
-        # and ``sampled_mask`` (uniformly ``False`` — every token the
-        # bridge emits is template scaffolding for the next prompt, not
-        # something the model sampled). ``is_content`` follows the same
-        # rules as in :meth:`render` so consumers can walk the trajectory
-        # and read each step's own body mask. Downstream consumers can
-        # run :meth:`RenderedTokens.tokens_per_message` on the bridge
-        # output to get per-new-message token counts without re-rendering.
-        def emit_special(
-            token_id: int,
-            msg_idx: int = -1,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            ext.append(token_id)
-            ext_indices.append(msg_idx)
-            ext_sampled.append(is_sampled)
-            ext_content.append(is_content)
-
-        def emit_text(
-            text: str,
-            msg_idx: int = -1,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            ids = self._encode(text)
-            ext.extend(ids)
-            ext_indices.extend([msg_idx] * len(ids))
-            ext_sampled.extend([is_sampled] * len(ids))
-            ext_content.extend([is_content] * len(ids))
-
-        def emit_text_segments(
-            segments: list[tuple[str, bool]],
-            msg_idx: int = -1,
-            *,
-            is_sampled: bool = False,
-        ) -> None:
-            for tok_id, is_content in attribute_text_segments(
-                self._tokenizer, segments
-            ):
-                ext.append(tok_id)
-                ext_indices.append(msg_idx)
-                ext_sampled.append(is_sampled)
-                ext_content.append(is_content)
+        out = TokenStream(self._tokenizer, previous_ids)
 
         # The opener-token of the first new_message may also serve as
         # the close of the previous assistant turn (when the model
@@ -551,20 +419,18 @@ class GLM5Renderer:
             if role == "user":
                 # Dedup: model already emitted <|user|> as its stop token.
                 if not (i == 0 and last_prev == self._user):
-                    emit_special(self._user, i)
+                    out.special(self._user, i)
                 self._emit_body(
+                    out,
                     msg.get("content", ""),
                     i,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                 )
             elif role == "system":
-                emit_special(self._system, i)
+                out.special(self._system, i)
                 self._emit_body(
+                    out,
                     msg.get("content", ""),
                     i,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                 )
             elif role == "tool":
                 prev_is_tool = i > 0 and new_messages[i - 1].get("role") == "tool"
@@ -572,44 +438,30 @@ class GLM5Renderer:
                     # Model already emitted <|observation|>; don't repeat.
                     pass
                 elif not prev_is_tool:
-                    emit_special(self._observation, i)
-                emit_special(self._tool_response_tok, i)
+                    out.special(self._observation, i)
+                out.special(self._tool_response_tok, i)
                 self._emit_tool_body(
+                    out,
                     msg.get("content", ""),
                     i,
                     tools=tools,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                 )
-                emit_special(self._tool_response_end_tok, i)
+                out.special(self._tool_response_end_tok, i)
             else:
                 return None
 
         # Generation prompt — match the gen-prompt branch of ``render()``.
-        self._emit_generation_prompt(emit_special)
+        self._emit_generation_prompt(out.special)
 
-        total_len = len(previous_ids) + len(ext)
-        return RenderedTokens(
-            token_ids=previous_ids + ext,
-            message_indices=[-1] * len(previous_ids) + ext_indices,
-            sampled_mask=[False] * total_len,
-            is_content=_content_mask_or_empty(
-                self._tokenizer, [False] * len(previous_ids) + ext_content
-            ),
-            message_roles=[m.get("role") or "" for m in new_messages],
-            message_tool_names=extract_message_tool_names(new_messages),
-        )
+        return out.rendered(new_messages)
 
     def _render_assistant(
         self,
+        out: TokenStream,
         msg,
         msg_idx,
         content,
         last_user_index,
-        *,
-        emit_special,
-        emit_text,
-        emit_text_segments,
     ):
         reasoning_content = ""
         if isinstance(given := message_reasoning(msg), str):
@@ -631,7 +483,7 @@ class GLM5Renderer:
         # Invariant on assistant tokens: ``is_content == sampled_mask``.
         # Every scaffold token here gets ``is_sampled=False/is_content=False``;
         # every model-sampled emit gets both True.
-        emit_special(self._assistant, msg_idx, is_sampled=False, is_content=False)
+        out.special(self._assistant, msg_idx)
 
         # Chat-template default: keep ``<think>`` only on the in-flight cycle
         # (post-last-user). Past-cycle assistants drop their reasoning.
@@ -648,11 +500,11 @@ class GLM5Renderer:
             # inference (gen prompt = ``<|assistant|><think>``), so it's
             # template-injected scaffolding. The reasoning text and the
             # closing ``</think>`` are what the model actually samples.
-            emit_special(self._think, msg_idx, is_sampled=False, is_content=False)
+            out.special(self._think, msg_idx)
             if self.trim_reasoning:
                 reasoning_content = reasoning_content.strip()
-            emit_text(reasoning_content, msg_idx, is_sampled=True, is_content=True)
-            emit_special(self._think_end, msg_idx, is_sampled=True, is_content=True)
+            out.text(reasoning_content, msg_idx, is_sampled=True, is_content=True)
+            out.special(self._think_end, msg_idx, is_sampled=True, is_content=True)
         elif (
             self.empty_think_on_last_assistant
             and msg_idx > last_user_index
@@ -670,16 +522,16 @@ class GLM5Renderer:
             # — it emits only the lone ``</think>`` separator (and the
             # gen prompt likewise switches to ``</think>``). Fall
             # through to the else branch below so we match.
-            emit_special(self._think, msg_idx, is_sampled=False, is_content=False)
-            emit_special(self._think_end, msg_idx, is_sampled=True, is_content=True)
+            out.special(self._think, msg_idx)
+            out.special(self._think_end, msg_idx, is_sampled=True, is_content=True)
         else:
             # Lone ``</think>`` separator the template injects when no
             # reasoning is rendered (historical assistants, GLM-5 default
             # with no thinking). Not sampled.
-            emit_special(self._think_end, msg_idx, is_sampled=False, is_content=False)
+            out.special(self._think_end, msg_idx)
 
         if content.strip():
-            emit_text(content.strip(), msg_idx, is_sampled=True, is_content=True)
+            out.text(content.strip(), msg_idx, is_sampled=True, is_content=True)
 
         # Tool calls (directly after content, no newlines). All of these
         # are the model's sampled output — both is_sampled and is_content
@@ -690,8 +542,8 @@ class GLM5Renderer:
             name = func.get("name", "")
             arguments = func.get("arguments", {})
 
-            emit_special(self._tool_call_tok, msg_idx, is_sampled=True, is_content=True)
-            emit_text(name, msg_idx, is_sampled=True, is_content=True)
+            out.special(self._tool_call_tok, msg_idx, is_sampled=True, is_content=True)
+            out.text(name, msg_idx, is_sampled=True, is_content=True)
             # OpenAI canonical form: arguments is a JSON string. Parse it so the
             # per-argument rendering below still works.
             if isinstance(arguments, str):
@@ -701,41 +553,39 @@ class GLM5Renderer:
                     arguments = {}
             if isinstance(arguments, dict):
                 for arg_name, arg_value in arguments.items():
-                    emit_special(
+                    out.special(
                         self._arg_key, msg_idx, is_sampled=True, is_content=True
                     )
-                    emit_text(arg_name, msg_idx, is_sampled=True, is_content=True)
-                    emit_special(
+                    out.text(arg_name, msg_idx, is_sampled=True, is_content=True)
+                    out.special(
                         self._arg_key_end, msg_idx, is_sampled=True, is_content=True
                     )
-                    emit_special(
+                    out.special(
                         self._arg_value, msg_idx, is_sampled=True, is_content=True
                     )
                     if isinstance(arg_value, str):
-                        emit_text(arg_value, msg_idx, is_sampled=True, is_content=True)
+                        out.text(arg_value, msg_idx, is_sampled=True, is_content=True)
                     else:
-                        emit_text(
+                        out.text(
                             json.dumps(arg_value, ensure_ascii=False),
                             msg_idx,
                             is_sampled=True,
                             is_content=True,
                         )
-                    emit_special(
+                    out.special(
                         self._arg_value_end, msg_idx, is_sampled=True, is_content=True
                     )
-            emit_special(
+            out.special(
                 self._tool_call_end_tok, msg_idx, is_sampled=True, is_content=True
             )
 
     def _render_tool(
         self,
+        out: TokenStream,
         msg_idx: int,
         content: Any,
         *,
         tools: list[ToolSpec] | None = None,
-        emit_special,
-        emit_text,
-        emit_text_segments,
         starts_block: bool = False,
         closing_assistant_index: int | None = None,
     ) -> None:
@@ -746,7 +596,7 @@ class GLM5Renderer:
         closes_assistant_turn = closing_assistant_index is not None
 
         if starts_block:
-            emit_special(
+            out.special(
                 self._observation,
                 closing_assistant_index
                 if closing_assistant_index is not None
@@ -755,19 +605,14 @@ class GLM5Renderer:
                 is_content=closes_assistant_turn,
             )
 
-        emit_special(
-            self._tool_response_tok, msg_idx, is_sampled=False, is_content=False
-        )
+        out.special(self._tool_response_tok, msg_idx)
         self._emit_tool_body(
+            out,
             content,
             msg_idx,
             tools=tools,
-            emit_special=emit_special,
-            emit_text=emit_text,
         )
-        emit_special(
-            self._tool_response_end_tok, msg_idx, is_sampled=False, is_content=False
-        )
+        out.special(self._tool_response_end_tok, msg_idx)
 
 
 class GLM51Renderer(GLM5Renderer):
@@ -838,7 +683,7 @@ class GLM53Renderer(GLM5Renderer):
         ]
 
     def _emit_tool_body(
-        self, content: Any, msg_idx: int, *, tools, emit_special, emit_text
+        self, out: TokenStream, content: Any, msg_idx: int, *, tools
     ) -> None:
         if (
             isinstance(content, list)
@@ -854,14 +699,13 @@ class GLM53Renderer(GLM5Renderer):
                     spec = tool.get("function") or tool
                     if spec.get("name") == reference.get("name"):
                         text += self._format_tool_spec(tool) + "\n"
-            emit_text(text + "</tools>", msg_idx, is_sampled=False, is_content=False)
+            out.text(text + "</tools>", msg_idx)
         else:
             super()._emit_tool_body(
+                out,
                 content,
                 msg_idx,
                 tools=tools,
-                emit_special=emit_special,
-                emit_text=emit_text,
             )
 
     def _tool_results(
@@ -994,14 +838,11 @@ class GLM53Renderer(GLM5Renderer):
 
     def _render_assistant(
         self,
+        out: TokenStream,
         msg,
         msg_idx,
         content,
         last_user_index,
-        *,
-        emit_special,
-        emit_text,
-        emit_text_segments,
     ):
         reasoning_content = ""
         has_reasoning = False
@@ -1013,22 +854,20 @@ class GLM53Renderer(GLM5Renderer):
             reasoning_content = before.split("<think>")[-1]
             has_reasoning = True
 
-        emit_special(self._assistant, msg_idx, is_sampled=False, is_content=False)
+        out.special(self._assistant, msg_idx)
         include_thinking = has_reasoning and (
             not self.config.clear_thinking or msg_idx > last_user_index
         )
-        emit_special(self._think, msg_idx, is_sampled=False, is_content=False)
+        out.special(self._think, msg_idx)
         if include_thinking:
-            emit_text(reasoning_content, msg_idx, is_sampled=True, is_content=True)
-        emit_special(self._think_end, msg_idx, is_sampled=True, is_content=True)
+            out.text(reasoning_content, msg_idx, is_sampled=True, is_content=True)
+        out.special(self._think_end, msg_idx, is_sampled=True, is_content=True)
         if content.strip():
-            emit_text(content.strip(), msg_idx, is_sampled=True, is_content=True)
+            out.text(content.strip(), msg_idx, is_sampled=True, is_content=True)
 
-        self._render_tool_calls(
-            msg, msg_idx, emit_special=emit_special, emit_text=emit_text
-        )
+        self._render_tool_calls(out, msg, msg_idx)
 
-    def _render_tool_calls(self, msg, msg_idx, *, emit_special, emit_text) -> None:
+    def _render_tool_calls(self, out: TokenStream, msg, msg_idx) -> None:
         for tc in msg.get("tool_calls") or []:
             func = tc.get("function") or tc
             arguments = func.get("arguments", {})
@@ -1039,16 +878,16 @@ class GLM53Renderer(GLM5Renderer):
                     arguments = {}
             if not isinstance(arguments, dict):
                 arguments = {}
-            emit_special(self._tool_call_tok, msg_idx, is_sampled=True, is_content=True)
-            emit_text(func.get("name", ""), msg_idx, is_sampled=True, is_content=True)
+            out.special(self._tool_call_tok, msg_idx, is_sampled=True, is_content=True)
+            out.text(func.get("name", ""), msg_idx, is_sampled=True, is_content=True)
             for arg_name, arg_value in arguments.items():
-                emit_special(self._arg_key, msg_idx, is_sampled=True, is_content=True)
-                emit_text(arg_name, msg_idx, is_sampled=True, is_content=True)
-                emit_special(
+                out.special(self._arg_key, msg_idx, is_sampled=True, is_content=True)
+                out.text(arg_name, msg_idx, is_sampled=True, is_content=True)
+                out.special(
                     self._arg_key_end, msg_idx, is_sampled=True, is_content=True
                 )
-                emit_special(self._arg_value, msg_idx, is_sampled=True, is_content=True)
-                emit_text(
+                out.special(self._arg_value, msg_idx, is_sampled=True, is_content=True)
+                out.text(
                     arg_value
                     if isinstance(arg_value, str)
                     else json.dumps(arg_value, ensure_ascii=False),
@@ -1056,10 +895,10 @@ class GLM53Renderer(GLM5Renderer):
                     is_sampled=True,
                     is_content=True,
                 )
-                emit_special(
+                out.special(
                     self._arg_value_end, msg_idx, is_sampled=True, is_content=True
                 )
-            emit_special(
+            out.special(
                 self._tool_call_end_tok, msg_idx, is_sampled=True, is_content=True
             )
 
@@ -1153,13 +992,9 @@ class GLM53FlashRenderer(GLM53Renderer):
                     ordered.append(result)
         return ordered
 
-    def _emit_body(
-        self, content: Any, msg_idx: int, *, emit_special, emit_text
-    ) -> None:
+    def _emit_body(self, out: TokenStream, content: Any, msg_idx: int) -> None:
         if not isinstance(content, list):
-            super()._emit_body(
-                content, msg_idx, emit_special=emit_special, emit_text=emit_text
-            )
+            super()._emit_body(out, content, msg_idx)
             return
         # Consecutive text parts are joined before encoding, as the template does.
         text = ""
@@ -1171,18 +1006,14 @@ class GLM53FlashRenderer(GLM53Renderer):
             elif item.get("type") == "text":
                 text += item.get("text", "")
             elif item.get("type") in _IMAGE_TYPES:
-                emit_text(text, msg_idx, is_sampled=False, is_content=True)
+                out.text(text, msg_idx, is_content=True)
                 text = ""
                 # The placeholder stands for caller-provided image data (body
                 # content); the markers around it are template scaffolding.
-                emit_special(
-                    self._begin_of_image, msg_idx, is_sampled=False, is_content=False
-                )
-                emit_special(self._image, msg_idx, is_sampled=False, is_content=True)
-                emit_special(
-                    self._end_of_image, msg_idx, is_sampled=False, is_content=False
-                )
-        emit_text(text, msg_idx, is_sampled=False, is_content=True)
+                out.special(self._begin_of_image, msg_idx)
+                out.special(self._image, msg_idx, is_content=True)
+                out.special(self._end_of_image, msg_idx)
+        out.text(text, msg_idx, is_content=True)
 
     def render(
         self,

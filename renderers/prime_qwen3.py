@@ -26,6 +26,7 @@ from renderers.base import (
 )
 from renderers.configs import PrimeQwen3RendererConfig
 from renderers.parsing import parse_qwen35
+from renderers.stream import TokenRenderer
 
 _DEFAULT_TOOL_SYSTEM = "You are Qwen, a helpful AI assistant that can interact with a computer to solve tasks."
 _TOOLS_HEADER = "\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>"
@@ -191,7 +192,7 @@ class _TokenBuilder:
         self.is_content.extend([False] * len(token_ids))
 
 
-class PrimeQwen3Renderer:
+class PrimeQwen3Renderer(TokenRenderer):
     """Renderer for PrimeIntellect/Qwen3-0.6B and Qwen3-1.7B."""
 
     @property
@@ -220,13 +221,6 @@ class PrimeQwen3Renderer:
         self._tool_call_end = self._token_id("</tool_call>")
         self._tool_response = self._token_id("<tool_response>")
         self._tool_response_end = self._token_id("</tool_response>")
-
-    def _token_id(self, token: str) -> int:
-        token_id = self._tokenizer.convert_tokens_to_ids(token)
-        assert isinstance(token_id, int) and token_id != self._tokenizer.unk_token_id, (
-            f"Token {token!r} not found in tokenizer vocabulary"
-        )
-        return token_id
 
     @staticmethod
     def _content(message: Message) -> str:
@@ -605,19 +599,6 @@ class PrimeQwen3Renderer:
             sampled=False,
             content=False,
         )
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
-            messages,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
-        ).token_ids
 
     def parse_response(
         self,

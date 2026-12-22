@@ -28,7 +28,6 @@ from typing import Any
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
-    attribute_text_segments,
     Message,
     MultiModalData,
     ParsedResponse,
@@ -38,9 +37,7 @@ from renderers.base import (
     ToolCallParseStatus,
     ToolSpec,
     Tokenizer,
-    _content_mask_or_empty,
     _require_transformers,
-    extract_message_tool_names,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -60,6 +57,7 @@ from renderers.qwen3_vl import (
     _is_video_part,
     _load_pil_image,
 )
+from renderers.stream import TokenRenderer, TokenStream, merge_mm_data
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -581,7 +579,7 @@ def _parse_kimi_k2_response(
 # ---------------------------------------------------------------------------
 
 
-class KimiK25Renderer:
+class KimiK25Renderer(TokenRenderer):
     """Deterministic message → token renderer for Kimi K2.5 models.
 
     Renders to the same ``<|im_*|>`` format as Kimi K2 but adds:
@@ -715,29 +713,6 @@ class KimiK25Renderer:
     # Token helpers
     # ------------------------------------------------------------------
 
-    def _token_id(self, token: str) -> int:
-        tid = self._tokenizer.convert_tokens_to_ids(token)
-        assert isinstance(tid, int) and tid != self._tokenizer.unk_token_id, (
-            f"Special token {token!r} not found in tokenizer vocabulary"
-        )
-        return tid
-
-    def _try_token_id(self, token: str) -> int | None:
-        """Return token ID or None if not in vocabulary (used for optional tokens)."""
-        tid = self._tokenizer.convert_tokens_to_ids(token)
-        if not isinstance(tid, int) or tid == self._tokenizer.unk_token_id:
-            return None
-        return tid
-
-    def _encode(self, text: str) -> list[int]:
-        if not text:
-            return []
-        return self._tokenizer.encode(text, add_special_tokens=False)
-
-    # ------------------------------------------------------------------
-    # Core render
-    # ------------------------------------------------------------------
-
     def render(
         self,
         messages: list[Message],
@@ -772,39 +747,10 @@ class KimiK25Renderer:
                 last_non_tc_assistant = k
                 break
 
-        tokens: list[int] = []
-        indices: list[int] = []
-        sampled: list[bool] = []
-        content_mask: list[bool] = []
+        out = TokenStream(self._tokenizer)
         mm_hashes: dict[str, list[str]] = {}
         mm_placeholders: dict[str, list[PlaceholderRange]] = {}
         mm_items: dict[str, list[dict[str, Any]]] = {}
-
-        def emit_ids(
-            ids: list[int], msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            tokens.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
-
-        def emit_special(
-            token_id: int, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            tokens.append(token_id)
-            indices.append(msg_idx)
-            sampled.append(is_sampled)
-            content_mask.append(is_content)
-
-        def emit_text(
-            text: str, msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            emit_ids(
-                self._encode(text),
-                msg_idx,
-                is_sampled=is_sampled,
-                is_content=is_content,
-            )
 
         def emit_image(
             part: dict[str, Any],
@@ -833,30 +779,24 @@ class KimiK25Renderer:
             ``\\n``) are template-injected scaffold.
             """
             if process_multimodal:
-                _, out, _num_patches, h = self._process_image(part)
+                _, features, _num_patches, h = self._process_image(part)
             else:
-                out = h = None
-            emit_special(
-                self._media_begin, msg_idx, is_sampled=is_sampled, is_content=False
-            )
-            emit_text("image", msg_idx, is_sampled=is_sampled, is_content=False)
-            emit_special(
-                self._media_content, msg_idx, is_sampled=is_sampled, is_content=False
-            )
-            offset = len(tokens)
-            emit_special(
+                features = h = None
+            out.special(self._media_begin, msg_idx, is_sampled=is_sampled)
+            out.text("image", msg_idx, is_sampled=is_sampled)
+            out.special(self._media_content, msg_idx, is_sampled=is_sampled)
+            offset = len(out.token_ids)
+            out.special(
                 self._media_pad,
                 msg_idx,
                 is_sampled=is_sampled,
                 is_content=is_content,
             )
-            emit_special(
-                self._media_end, msg_idx, is_sampled=is_sampled, is_content=False
-            )
-            emit_text("\n", msg_idx, is_sampled=is_sampled, is_content=False)
+            out.special(self._media_end, msg_idx, is_sampled=is_sampled)
+            out.text("\n", msg_idx, is_sampled=is_sampled)
             if not process_multimodal:
                 return
-            assert out is not None and h is not None
+            assert features is not None and h is not None
             mm_hashes.setdefault("image", []).append(h)
             mm_placeholders.setdefault("image", []).append(
                 PlaceholderRange(offset=offset, length=1)
@@ -867,8 +807,8 @@ class KimiK25Renderer:
             # directly into the model's forward kwargs.
             mm_items.setdefault("image", []).append(
                 {
-                    "pixel_values": out["pixel_values"],
-                    "grid_thws": out["grid_thws"],
+                    "pixel_values": features["pixel_values"],
+                    "grid_thws": features["grid_thws"],
                 }
             )
 
@@ -881,63 +821,60 @@ class KimiK25Renderer:
         # consistent with Qwen3's tools-header treatment.
         if tools:
             tools_ts = _encode_tools_typescript(tools)
-            emit_special(self._im_system, -1, is_sampled=False, is_content=False)
-            emit_text("tool_declare", -1, is_sampled=False, is_content=False)
-            emit_special(self._im_middle, -1, is_sampled=False, is_content=False)
-            emit_text(tools_ts, -1, is_sampled=False, is_content=False)
-            emit_special(self._im_end, -1, is_sampled=False, is_content=False)
+            out.special(self._im_system)
+            out.text("tool_declare")
+            out.special(self._im_middle)
+            out.text(tools_ts)
+            out.special(self._im_end)
 
         # ── Iterate messages ─────────────────────────────────────────
         for i, msg in enumerate(messages):
             role = msg.get("role", "")
-            start = len(tokens)
+            start = len(out.token_ids)
 
             # set_roles: role tag + role_name + <|im_middle|> — these are
             # template-injected scaffolding the model never samples (the
             # generation prompt emits them at inference for assistants;
             # user / system / tool roles are conversation history).
             if role == "user":
-                emit_special(self._im_user, i, is_sampled=False, is_content=False)
+                out.special(self._im_user, i)
             elif role == "assistant":
-                emit_special(self._im_assistant, i, is_sampled=False, is_content=False)
+                out.special(self._im_assistant, i)
             else:
-                emit_special(self._im_system, i, is_sampled=False, is_content=False)
+                out.special(self._im_system, i)
             role_name = msg.get("name") or role
-            emit_text(role_name, i, is_sampled=False, is_content=False)
-            emit_special(self._im_middle, i, is_sampled=False, is_content=False)
+            out.text(role_name, i)
+            out.special(self._im_middle, i)
 
             # Body
             if role == "assistant":
                 is_suffix = i > last_non_tc_assistant
                 self._render_assistant_body(
+                    out,
                     msg,
                     i,
                     is_suffix=is_suffix,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
                 )
                 # ``<|im_end|>`` is the model's stop signal — it samples
                 # this to end its turn, so it is part of the sampled
                 # stream (and the assistant's body). Kimi K2.5 has no
                 # inter-turn ``\n`` separator (unlike Qwen3), so the
                 # turn-close token is the last sampled token.
-                emit_special(self._im_end, i, is_sampled=True, is_content=True)
+                out.special(self._im_end, i, is_sampled=True, is_content=True)
                 unmark_prefill(
                     self._tokenizer,
                     self._generation_prompt_ids(),
-                    tokens,
+                    out.token_ids,
                     start,
-                    sampled,
-                    content_mask,
+                    out.sampled_mask,
+                    out.is_content,
                 )
                 continue
             elif role == "tool":
                 self._render_tool_body(
+                    out,
                     msg,
                     i,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
-                    emit_ids=emit_ids,
                     emit_image=emit_image,
                 )
             elif msg.get("content") is not None:
@@ -946,54 +883,24 @@ class KimiK25Renderer:
                 # sampled by the model. The body is caller-provided, so
                 # ``is_content=True`` over the content emit.
                 self._emit_content(
+                    out,
                     msg.get("content"),
                     i,
-                    emit_special,
-                    emit_text,
-                    emit_ids,
                     emit_image=emit_image,
                     is_sampled=False,
                     is_content=True,
                 )
 
-            emit_special(self._im_end, i, is_sampled=False, is_content=False)
+            out.special(self._im_end, i)
 
         # ── Generation prompt ────────────────────────────────────────
         if add_generation_prompt:
-            emit_ids(
-                self._generation_prompt_ids(), -1, is_sampled=False, is_content=False
-            )
+            out.ids(self._generation_prompt_ids())
 
-        mm_data: MultiModalData | None = None
-        if mm_hashes or mm_placeholders or mm_items:
-            mm_data = MultiModalData(
-                mm_hashes=mm_hashes,
-                mm_placeholders=mm_placeholders,
-                mm_items=mm_items,
-            )
-
-        return RenderedTokens(
-            token_ids=tokens,
-            message_indices=indices,
-            sampled_mask=sampled,
-            is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-            message_roles=[m.get("role") or "" for m in messages],
-            message_tool_names=extract_message_tool_names(messages),
-            multi_modal_data=mm_data,
-        )
-
-    def render_ids(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> list[int]:
-        return self.render(
+        return out.rendered(
             messages,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
-        ).token_ids
+            multi_modal_data=merge_mm_data(None, mm_hashes, mm_placeholders, mm_items),
+        )
 
     def parse_response(
         self,
@@ -1082,59 +989,11 @@ class KimiK25Renderer:
             return None
 
         # Seed combined-token list with prior turn so placeholder offsets
-        # are absolute in the bridged sequence. Parallel
-        # ``indices``/``sampled``/``content_mask`` are seeded with
-        # ``-1``/``False``/``False`` for the prior portion — the bridge
-        # has no attribution info for ``previous_ids``. Bridge-added
-        # tokens get proper ``msg_idx`` (relative to ``new_messages``)
-        # and uniformly ``False`` ``sampled``: nothing the bridge emits
-        # was model-sampled. ``is_content`` follows the same rules as in
-        # :meth:`render` so consumers can walk the trajectory and read
-        # each step's own body mask.
-        tokens: list[int] = list(previous_ids)
-        indices: list[int] = [-1] * len(previous_ids)
-        sampled: list[bool] = [False] * len(previous_ids)
-        content_mask: list[bool] = [False] * len(previous_ids)
+        # are absolute in the bridged sequence.
+        out = TokenStream(self._tokenizer, previous_ids)
         new_hashes: dict[str, list[str]] = {}
         new_placeholders: dict[str, list[PlaceholderRange]] = {}
         new_items: dict[str, list[dict[str, Any]]] = {}
-
-        def emit_special(
-            token_id: int,
-            msg_idx: int = -1,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            tokens.append(token_id)
-            indices.append(msg_idx)
-            sampled.append(is_sampled)
-            content_mask.append(is_content)
-
-        def emit_text(
-            text: str,
-            msg_idx: int = -1,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            ids = self._encode(text)
-            tokens.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
-
-        def emit_ids(
-            ids: list[int],
-            msg_idx: int = -1,
-            *,
-            is_sampled: bool = False,
-            is_content: bool = False,
-        ) -> None:
-            tokens.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
 
         def emit_image(
             part: dict[str, Any],
@@ -1144,29 +1003,29 @@ class KimiK25Renderer:
             is_content: bool = False,
         ) -> None:
             if process_multimodal:
-                _, out, _num_patches, h = self._process_image(part)
+                _, features, _num_patches, h = self._process_image(part)
             else:
-                out = h = None
-            emit_special(self._media_begin, msg_idx)
-            emit_text("image", msg_idx)
-            emit_special(self._media_content, msg_idx)
-            offset = len(tokens)
+                features = h = None
+            out.special(self._media_begin, msg_idx)
+            out.text("image", msg_idx)
+            out.special(self._media_content, msg_idx)
+            offset = len(out.token_ids)
             # ``<|media_pad|>`` stands in for caller-provided image data —
             # mark it as body when the surrounding content is body.
-            emit_special(self._media_pad, msg_idx, is_content=is_content)
-            emit_special(self._media_end, msg_idx)
-            emit_text("\n", msg_idx)
+            out.special(self._media_pad, msg_idx, is_content=is_content)
+            out.special(self._media_end, msg_idx)
+            out.text("\n", msg_idx)
             if not process_multimodal:
                 return
-            assert out is not None and h is not None
+            assert features is not None and h is not None
             new_hashes.setdefault("image", []).append(h)
             new_placeholders.setdefault("image", []).append(
                 PlaceholderRange(offset=offset, length=1)
             )
             new_items.setdefault("image", []).append(
                 {
-                    "pixel_values": out["pixel_values"],
-                    "grid_thws": out["grid_thws"],
+                    "pixel_values": features["pixel_values"],
+                    "grid_thws": features["grid_thws"],
                 }
             )
 
@@ -1175,92 +1034,46 @@ class KimiK25Renderer:
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
             if role == "user":
-                emit_special(self._im_user, i)
+                out.special(self._im_user, i)
             elif role in ("system", "tool"):
-                emit_special(self._im_system, i)
+                out.special(self._im_system, i)
             else:
                 return None
 
             role_name = msg.get("name") or role
-            emit_text(role_name, i)
-            emit_special(self._im_middle, i)
+            out.text(role_name, i)
+            out.special(self._im_middle, i)
 
             if role == "tool":
                 self._render_tool_body(
+                    out,
                     msg,
                     i,
-                    emit_special=emit_special,
-                    emit_text=emit_text,
-                    emit_ids=emit_ids,
                     emit_image=emit_image,
                 )
             elif msg.get("content") is not None:
                 self._emit_content(
+                    out,
                     msg.get("content"),
                     i,
-                    emit_special,
-                    emit_text,
-                    emit_ids,
                     emit_image=emit_image,
                     is_sampled=False,
                     is_content=True,
                 )
 
-            emit_special(self._im_end, i)
+            out.special(self._im_end, i)
 
         # Generation prompt.
-        emit_ids(self._generation_prompt_ids(), -1)
+        out.ids(self._generation_prompt_ids())
 
-        # Merge prev mm_data (earlier-turn images) with the new turn's items.
-        # Copy the per-modality lists (not just the outer dict) so appending
-        # below never mutates the caller's previous_multi_modal_data.
-        merged_hashes: dict[str, list[str]] = (
-            {k: list(v) for k, v in previous_multi_modal_data.mm_hashes.items()}
-            if process_multimodal and previous_multi_modal_data
-            else {}
-        )
-        merged_placeholders: dict[str, list[PlaceholderRange]] = (
-            {k: list(v) for k, v in previous_multi_modal_data.mm_placeholders.items()}
-            if process_multimodal and previous_multi_modal_data
-            else {}
-        )
-        merged_items: dict[str, list[dict[str, Any]]] = (
-            {k: list(v) for k, v in previous_multi_modal_data.mm_items.items()}
-            if process_multimodal and previous_multi_modal_data
-            else {}
-        )
-        for modality, vals in new_hashes.items():
-            merged_hashes.setdefault(modality, []).extend(vals)
-        for modality, vals in new_placeholders.items():
-            merged_placeholders.setdefault(modality, []).extend(vals)
-        for modality, vals in new_items.items():
-            merged_items.setdefault(modality, []).extend(vals)
-
-        bridge_roles = [m.get("role") or "" for m in new_messages]
-        bridge_tool_names = extract_message_tool_names(new_messages)
-        if not (merged_hashes or merged_placeholders or merged_items):
-            return RenderedTokens(
-                token_ids=tokens,
-                message_indices=indices,
-                sampled_mask=sampled,
-                is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-                message_roles=bridge_roles,
-                message_tool_names=bridge_tool_names,
-            )
-
-        mm_data = MultiModalData(
-            mm_hashes=merged_hashes,
-            mm_placeholders=merged_placeholders,
-            mm_items=merged_items,
-        )
-        return RenderedTokens(
-            token_ids=tokens,
-            message_indices=indices,
-            sampled_mask=sampled,
-            is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-            message_roles=bridge_roles,
-            message_tool_names=bridge_tool_names,
-            multi_modal_data=mm_data,
+        return out.rendered(
+            new_messages,
+            multi_modal_data=merge_mm_data(
+                previous_multi_modal_data if process_multimodal else None,
+                new_hashes,
+                new_placeholders,
+                new_items,
+            ),
         )
 
     # ------------------------------------------------------------------
@@ -1269,11 +1082,9 @@ class KimiK25Renderer:
 
     def _emit_content(
         self,
+        out: TokenStream,
         content: Any,
         msg_idx: int,
-        emit_special,
-        emit_text,
-        emit_ids,
         *,
         emit_image=None,
         is_sampled: bool,
@@ -1284,9 +1095,7 @@ class KimiK25Renderer:
         ``emit_image`` is supplied) image parts.
 
         The image-emission callback is opt-in so non-multimodal callers
-        (assistant body rewriting, etc.) don't need to know about it. User
-        / tool message branches in ``render()`` and ``bridge_to_next_turn``
-        pass it in to thread image patches into the accumulator state.
+        (assistant body rewriting, etc.) don't need to know about it.
 
         Note: each image emits its own trailing ``\\n`` after
         ``<|media_end|>`` (see ``emit_image`` closure in ``render`` /
@@ -1304,8 +1113,7 @@ class KimiK25Renderer:
         segments = [(prefix, False)]
 
         def flush() -> None:
-            for token_id, body in attribute_text_segments(self._tokenizer, segments):
-                emit_ids([token_id], msg_idx, is_sampled=is_sampled, is_content=body)
+            out.segments(segments, msg_idx, is_sampled=is_sampled)
             segments.clear()
 
         if isinstance(content, str):
@@ -1338,12 +1146,11 @@ class KimiK25Renderer:
 
     def _render_assistant_body(
         self,
+        out: TokenStream,
         msg: Message,
         msg_idx: int,
         *,
         is_suffix: bool,
-        emit_special,
-        emit_text,
     ) -> None:
         """Emit assistant body (after the role tag): ``<think>...</think>`` +
         content + optional tool_calls section. No ``<|im_end|>``; caller emits
@@ -1397,19 +1204,19 @@ class KimiK25Renderer:
         # signal). On assistant tokens ``is_content == sampled_mask`` by
         # construction.
         if is_suffix:
-            emit_text(
+            out.text(
                 f"<think>{reasoning_content}</think>",
                 msg_idx,
                 is_sampled=True,
                 is_content=True,
             )
         else:
-            emit_text("<think></think>", msg_idx, is_sampled=True, is_content=True)
-        emit_text(text_content, msg_idx, is_sampled=True, is_content=True)
+            out.text("<think></think>", msg_idx, is_sampled=True, is_content=True)
+        out.text(text_content, msg_idx, is_sampled=True, is_content=True)
 
         tool_calls = msg.get("tool_calls") or []
         if tool_calls:
-            emit_special(
+            out.special(
                 self._tool_calls_section_begin,
                 msg_idx,
                 is_sampled=True,
@@ -1428,27 +1235,27 @@ class KimiK25Renderer:
                 # ``functions.{name}:{idx}`` form (Kimi's parser recovers
                 # the function name from that field).
                 tool_id = tc.get("id") or ""
-                emit_special(
+                out.special(
                     self._tool_call_begin,
                     msg_idx,
                     is_sampled=True,
                     is_content=True,
                 )
-                emit_text(tool_id, msg_idx, is_sampled=True, is_content=True)
-                emit_special(
+                out.text(tool_id, msg_idx, is_sampled=True, is_content=True)
+                out.special(
                     self._tool_call_argument_begin,
                     msg_idx,
                     is_sampled=True,
                     is_content=True,
                 )
-                emit_text(args_str, msg_idx, is_sampled=True, is_content=True)
-                emit_special(
+                out.text(args_str, msg_idx, is_sampled=True, is_content=True)
+                out.special(
                     self._tool_call_end,
                     msg_idx,
                     is_sampled=True,
                     is_content=True,
                 )
-            emit_special(
+            out.special(
                 self._tool_calls_section_end,
                 msg_idx,
                 is_sampled=True,
@@ -1457,12 +1264,10 @@ class KimiK25Renderer:
 
     def _render_tool_body(
         self,
+        out: TokenStream,
         msg: Message,
         msg_idx: int,
         *,
-        emit_special,
-        emit_text,
-        emit_ids,
         emit_image=None,
     ) -> None:
         """Emit tool-result body (after the role tag): ``## Return of {id}\\n``
@@ -1484,11 +1289,9 @@ class KimiK25Renderer:
         # ``content`` body bytes get ``is_content=True``.
         tool_call_id = msg.get("tool_call_id") or ""
         self._emit_content(
+            out,
             msg.get("content"),
             msg_idx,
-            emit_special,
-            emit_text,
-            emit_ids,
             emit_image=emit_image,
             is_sampled=False,
             is_content=True,

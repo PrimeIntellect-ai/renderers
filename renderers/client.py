@@ -22,6 +22,7 @@ import numpy as np
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 
 from renderers.base import (
+    MediaPlaceholder,
     Message,
     RenderedTokens,
     Renderer,
@@ -650,17 +651,25 @@ async def generate(
     pass. ``None`` when the caller passed pre-built ``prompt_ids``
     without attribution.
     """
-    content_parts = _content_parts(messages, renderer=renderer)
-    if content_parts and not is_multimodal(renderer):
+    if not is_multimodal(renderer) and _has_media(messages):
         raise NotImplementedError(
             f"{type(renderer).__name__} does not support images, audio or videos"
         )
 
+    # Only a render knows the order of the media. Some templates sort tool results.
+    media: list[MediaPlaceholder] = []
     if prompt_ids is None:
         prompt_attribution = renderer.render(
             messages, tools=tools, add_generation_prompt=True
         )
         prompt_ids = prompt_attribution.token_ids
+        media = prompt_attribution.media
+    elif is_multimodal(renderer) and any(
+        isinstance(message.get("content"), list) for message in messages
+    ):
+        # ``prompt_attribution`` lists only the new media if it is from a bridge.
+        media = renderer.render(messages, tools=tools).media
+    content_parts = [_content_part(placeholder) for placeholder in media]
     prompt_ids = list(prompt_ids)
 
     if max_prompt_len is None:
@@ -807,15 +816,10 @@ async def generate(
     }
 
 
-_MEDIA_URL_TYPES = {
-    "image": "image_url",
-    "image_url": "image_url",
-    "input_image": "image_url",
-    "audio": "audio_url",
-    "audio_url": "audio_url",
-    "input_audio": "audio_url",
-    "video": "video_url",
-    "video_url": "video_url",
+_MEDIA_TYPES = {
+    *("image", "image_url", "input_image"),
+    *("audio", "audio_url", "input_audio"),
+    *("video", "video_url"),
 }
 
 
@@ -835,35 +839,23 @@ def _media_url(source: Any) -> Any:
     return source.get("url")
 
 
-def _content_parts(
-    messages: list[Message], *, renderer: Renderer
-) -> list[dict[str, Any]]:
-    """Flatten raw media in prompt order for vLLM's token generate endpoint."""
-    # Some templates reorder tool results. Use the same order for raw media,
-    # including when the caller supplies a prebuilt prompt and skips rendering.
-    order_messages = getattr(renderer, "messages_in_prompt_order", None)
-    if order_messages is not None:
-        messages = order_messages(messages)
-    parts: list[dict[str, Any]] = []
-    for message in messages:
-        content = message.get("content")
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if not isinstance(part, Mapping):
-                continue
-            part_type = part.get("type")
-            if part_type is None:
-                part_type = next(
-                    (key for key in _MEDIA_URL_TYPES if part.get(key)), None
-                )
-            if not isinstance(part_type, str) or part_type not in _MEDIA_URL_TYPES:
-                continue
-            source = part.get(part_type)
-            if source is None:
-                source = part.get(_MEDIA_URL_TYPES[part_type]) or part.get("url")
-            url = _media_url(source)
-            if not isinstance(url, str) or not url:
-                raise ValueError(f"{part_type} content part is missing a URL")
-            parts.append({"type": _MEDIA_URL_TYPES[part_type], "url": url})
-    return parts
+def _has_media(messages: list[Message]) -> bool:
+    return any(
+        part.get("type") in _MEDIA_TYPES
+        or (part.get("type") is None and not _MEDIA_TYPES.isdisjoint(part))
+        for message in messages
+        if isinstance(content := message.get("content"), list)
+        for part in content
+        if isinstance(part, Mapping)
+    )
+
+
+def _content_part(media: MediaPlaceholder) -> dict[str, Any]:
+    """The part for vLLM's token generate endpoint."""
+    url_type = f"{media.kind}_url"
+    keys = (media.part.get("type"), url_type, media.kind, "url")
+    source = next((media.part[key] for key in keys if media.part.get(key)), None)
+    url = _media_url(source)
+    if not isinstance(url, str) or not url:
+        raise ValueError(f"The {media.kind} of a message needs a URL")
+    return {"type": url_type, "url": url}

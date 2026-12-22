@@ -2158,7 +2158,8 @@ def build_trajectory_step(
     ``\\n\\n`` when thinking content is empty in Qwen3.5).
 
     ``completion_mask`` is ``True`` on the tokens the model samples. Tool
-    results and turn separators between them are ``False``.
+    results and turn separators between them are ``False``. ``media`` lists the
+    images, audio clips and videos, with offsets into both sequences together.
     """
     has_completion = len(completion_messages) > 0
     prompt_ids = renderer.render_ids(
@@ -2183,6 +2184,7 @@ def build_trajectory_step(
         "completion_ids": completion_ids,
         "completion_mask": completion_mask,
         "completion_logprobs": [0.0] * len(completion_ids),
+        "media": full_rendered.media,
         "routed_experts": None,
         "sampler_support": None,
     }

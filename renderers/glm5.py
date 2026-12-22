@@ -943,20 +943,6 @@ class GLM53FlashRenderer(GLM53Renderer):
                     f"GLM53FlashRenderer does not support images in {role!r} messages"
                 )
 
-    def messages_in_prompt_order(self, messages: list[Message]) -> list[Message]:
-        """Order raw-media inputs like the full render's tool-result blocks."""
-        self._validate_media(messages)
-        ordered: list[Message] = []
-        for i, message in enumerate(messages):
-            if message.get("role") != "tool":
-                ordered.append(message)
-            elif i == 0 or messages[i - 1].get("role") != "tool":
-                for j, content in self._tool_results(messages, i):
-                    result = messages[j].copy()
-                    result["content"] = content
-                    ordered.append(result)
-        return ordered
-
     def _emit_body(self, out: TokenStream, content: Any, msg_idx: int) -> None:
         if not isinstance(content, list):
             super()._emit_body(out, content, msg_idx)

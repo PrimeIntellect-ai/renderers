@@ -17,6 +17,7 @@ from openai import (
 
 from renderers import MalformedGenerateResponseError
 from renderers.base import (
+    MediaPlaceholder,
     ParsedResponse,
     ParsedToolCall,
     RenderedTokens,
@@ -24,7 +25,7 @@ from renderers.base import (
 )
 from renderers.client import (
     OverlongPromptError,
-    _content_parts,
+    _content_part,
     _resolve_max_prompt_len,
     _parse_compact_logprobs,
     _parse_completion_top_logprobs,
@@ -555,7 +556,8 @@ class _ImageRenderer(_FakeRenderer):
     is_multimodal = True
 
     def render(self, messages, *, tools=None, add_generation_prompt=False):
-        return RenderedTokens(token_ids=[1, 2, 3])
+        media = MediaPlaceholder("image", 1, messages[0]["content"][1])
+        return RenderedTokens(token_ids=[1, 2, 3], media=[media])
 
 
 _IMAGE_URL = "data:image/png;base64,aW1hZ2U="
@@ -619,23 +621,38 @@ def test_generate_refuses_a_long_prompt_with_images():
         )
 
 
-def test_content_parts_of_every_spelling():
-    url = "https://example.invalid/a.png"
-    parts = [
-        {"type": "text", "text": "look"},
-        {"type": "image", "image": url},
-        {"type": "image_url", "image_url": {"url": url}},
-        {"type": "input_image", "image_url": url},
-        {"type": "input_image", "input_image": {"url": url}},
-        {"type": "audio_url", "audio_url": {"url": "https://example.invalid/a.wav"}},
-        {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "mp3"}},
-    ]
-    messages = [{"role": "user", "content": parts}]
-    assert _content_parts(messages, renderer=_FakeRenderer()) == [
-        *[{"type": "image_url", "url": url}] * 4,
-        {"type": "audio_url", "url": "https://example.invalid/a.wav"},
-        {"type": "audio_url", "url": "data:audio/mp3;base64,UklGRg=="},
-    ]
+@pytest.mark.parametrize(
+    ("kind", "part"),
+    [
+        ("image", {"type": "image", "image": "https://a.invalid/b"}),
+        ("image", {"type": "image_url", "image_url": {"url": "https://a.invalid/b"}}),
+        ("image", {"type": "input_image", "image_url": "https://a.invalid/b"}),
+        (
+            "image",
+            {"type": "input_image", "input_image": {"url": "https://a.invalid/b"}},
+        ),
+        ("audio", {"type": "audio_url", "audio_url": {"url": "https://a.invalid/b"}}),
+        ("video", {"type": "video", "url": "https://a.invalid/b"}),
+    ],
+)
+def test_content_part_of_every_spelling(kind, part):
+    assert _content_part(MediaPlaceholder(kind, 0, part)) == {
+        "type": f"{kind}_url",
+        "url": "https://a.invalid/b",
+    }
+
+
+def test_content_part_with_audio_data():
+    part = {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "mp3"}}
+    assert _content_part(MediaPlaceholder("audio", 0, part)) == {
+        "type": "audio_url",
+        "url": "data:audio/mp3;base64,UklGRg==",
+    }
+
+
+def test_content_part_needs_a_url():
+    with pytest.raises(ValueError, match="needs a URL"):
+        _content_part(MediaPlaceholder("image", 0, {"type": "image", "image": b"png"}))
 
 
 def test_generate_rejects_missing_completion_logprobs_before_parsing():

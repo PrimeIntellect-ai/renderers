@@ -7,12 +7,20 @@ number of tokens there.
 
 from __future__ import annotations
 
+import asyncio
 from functools import cache
 
+import httpx
 import pytest
 
 from renderers import MULTIMODAL_MODELS, create_renderer
-from renderers.base import MODEL_RENDERER_MAP, build_training_sample, is_multimodal
+from renderers.base import (
+    MODEL_RENDERER_MAP,
+    build_training_sample,
+    build_trajectory_step,
+    is_multimodal,
+)
+from renderers.client import generate
 from renderers.configs import _config_class_for
 from renderers.qwen3_vl import _is_image_part, _is_video_part
 from tests.model_assets import load_test_tokenizer, model_revision
@@ -237,6 +245,60 @@ def test_qwen4_lists_audio_and_video():
     ids = [rendered.token_ids[m.offset] for m in rendered.media]
     pads = [f"<|{k}_pad|>" for k in ("audio", "image", "video")]
     assert _tokenizer(model).convert_ids_to_tokens(ids) == pads
+
+
+class _FakeEngine:
+    """Keeps the request and answers without any tokens."""
+
+    base_url = "http://localhost/v1/"
+
+    async def post(self, path, *, cast_to, body, options=None):
+        self.body = body
+        response = {
+            "prompt_token_ids": body["token_ids"],
+            "mm_placeholders": {"image": []},
+            "choices": [{"token_ids": [], "logprobs": {"content": []}}],
+        }
+        return httpx.Response(200, json=response)
+
+
+@pytest.mark.parametrize("prebuilt", [False, True])
+@pytest.mark.parametrize("model", IMAGE_MODELS)
+def test_generate_sends_images_in_prompt_order(model, prebuilt):
+    """Some templates put tool results in the order of the calls."""
+    results = [
+        _result("f", i, _text(f"result {i}"), _image(model, f"image-{i}"))
+        for i in (1, 0)
+    ]
+    messages = [{"role": "user", "content": "Look."}, _calls("f", "f"), *results]
+    renderer = _renderer(model)
+    rendered = renderer.render(messages, add_generation_prompt=True)
+    text = _tokenizer(model).decode(rendered.token_ids)
+    order = sorted((0, 1), key=lambda i: text.index(f"result {i}"))
+
+    engine = _FakeEngine()
+    request = generate(
+        client=engine,
+        renderer=renderer,
+        messages=messages,
+        model=model,
+        prompt_ids=rendered.token_ids if prebuilt else None,
+        max_prompt_len=10_000,
+    )
+    asyncio.run(request)
+    assert engine.body["token_ids"] == rendered.token_ids
+    assert engine.body["content_parts"] == [
+        {"type": "image_url", "url": f"https://example.invalid/image-{i}.png"}
+        for i in order
+    ]
+
+
+def test_trajectory_step_lists_images():
+    model = "Qwen/Qwen3.5-0.8B"
+    messages = [_user(_image(model)), {"role": "assistant", "content": "A page."}]
+    renderer = _renderer(model)
+    step = build_trajectory_step(renderer, messages[:1], messages[1:])
+    assert step["media"] == renderer.render(messages).media != []
 
 
 def test_training_sample_lists_images():

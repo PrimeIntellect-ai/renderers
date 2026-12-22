@@ -13,7 +13,6 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    _content_mask_or_empty,
     attribute_message_segments,
     attribute_text_segments,
     extract_message_tool_names,
@@ -39,6 +38,7 @@ class _Tokens:
         self.message_indices: list[int] = [-1] * n
         self.sampled_mask: list[bool] = [False] * n
         self.is_content: list[bool] = [False] * n
+        self._content_known = True
         self._media = MultiModalData(
             mm_hashes={k: list(v) for k, v in media.mm_hashes.items()},
             mm_placeholders={k: list(v) for k, v in media.mm_placeholders.items()},
@@ -61,7 +61,7 @@ class _Tokens:
             token_ids=self.token_ids,
             message_indices=self.message_indices,
             sampled_mask=self.sampled_mask,
-            is_content=_content_mask_or_empty(self._tokenizer, self.is_content),
+            is_content=self.is_content if self._content_known else [],
             message_roles=[m.get("role") or "" for m in messages],
             message_tool_names=extract_message_tool_names(messages),
             multi_modal_data=None if self._media.is_empty() else self._media,
@@ -151,9 +151,11 @@ class TokenStream(_Tokens):
         """
         if overlap_is_content is None:
             overlap_is_content = self._overlap_is_content
-        for token_id, is_content in attribute_text_segments(
+        tokens = attribute_text_segments(
             self._tokenizer, segments, overlap_is_content=overlap_is_content
-        ):
+        )
+        self._content_known &= tokens.has_content_attribution
+        for token_id, is_content in tokens:
             self.special(
                 token_id, msg_idx, is_sampled=is_sampled, is_content=is_content
             )
@@ -165,9 +167,11 @@ class TokenStream(_Tokens):
         overlap_is_content: bool = False,
     ) -> None:
         """Like :meth:`segments`, for ``(text, is_content, msg_idx)`` pieces."""
-        for token_id, is_content, msg_idx in attribute_message_segments(
+        tokens, known = attribute_message_segments(
             self._tokenizer, segments, overlap_is_content=overlap_is_content
-        ):
+        )
+        self._content_known &= known
+        for token_id, is_content, msg_idx in tokens:
             self.special(token_id, msg_idx, is_content=is_content)
 
 
@@ -219,7 +223,9 @@ class BufferedTokenStream(_Tokens):
     def finalize(self) -> None:
         """Tokenize the text held back so far."""
         segments, self._segments = self._segments, []
-        for token_id, is_content in attribute_text_segments(self._tokenizer, segments):
+        tokens = attribute_text_segments(self._tokenizer, segments)
+        self._content_known &= tokens.has_content_attribution
+        for token_id, is_content in tokens:
             self._append(token_id, self._segments_sampled, is_content)
 
     def _append(self, token_id: int, is_sampled: bool, is_content: bool) -> None:

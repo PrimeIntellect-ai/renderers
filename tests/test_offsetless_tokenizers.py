@@ -116,11 +116,8 @@ def _offsetless_renderer(renderer: Any) -> Any:
 def _assert_offsetless_contract(expected: Any, actual: Any, renderer: Any) -> None:
     assert actual.token_ids == expected.token_ids
     assert actual.message_indices == expected.message_indices
-    if type(renderer).__name__ == "PrimeQwen3Renderer":
-        assert actual.sampled_mask == []
-    else:
-        assert actual.sampled_mask == expected.sampled_mask
-    assert actual.is_content == []
+    assert actual.sampled_mask == expected.sampled_mask
+    assert actual.is_content == expected.is_content
     assert actual.message_roles == expected.message_roles
     assert actual.message_tool_names == expected.message_tool_names
     assert actual.multi_modal_data == expected.multi_modal_data
@@ -134,7 +131,7 @@ def test_offsetless_contract_across_renderer_matrix(
     tools: list[dict[str, Any]] | None,
     add_generation_prompt: bool,
 ) -> None:
-    """Every configured renderer preserves tokens and non-content metadata."""
+    """Every renderer returns the same without native offsets."""
 
     expected = renderer.render(
         messages,

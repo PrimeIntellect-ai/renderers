@@ -164,8 +164,8 @@ def test_tokenizer_source_overrides_are_exact_llama_mirrors():
     }
 
 
-def test_offsetless_byo_preserves_ids_without_content_attribution():
-    """Offsetless BYO tokenizers keep the joined BPE pass but omit attribution."""
+def test_lossy_byo_preserves_ids_without_content_attribution():
+    """Neither offsets nor decoding tell where a token starts."""
 
     class _NoOffsets:
         name_or_path = "anywhere/anything"
@@ -173,6 +173,9 @@ def test_offsetless_byo_preserves_ids_without_content_attribution():
         def encode(self, text, *, add_special_tokens=False):
             assert add_special_tokens is False
             return [len(text)]
+
+        def decode(self, token_ids, **kwargs):
+            return "?" * len(token_ids)
 
         def __call__(self, *args, **kwargs):
             raise NotImplementedError("BYO tokenizer has no offsets")

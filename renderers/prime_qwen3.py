@@ -14,8 +14,6 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    _content_mask_or_empty,
-    _get_offset_tokenizer,
     attribute_text_segments,
     extract_message_tool_names,
     load_json,
@@ -132,6 +130,7 @@ class _TokenBuilder:
         self.message_indices: list[int] = []
         self.sampled_mask: list[bool] = []
         self.is_content: list[bool] = []
+        self.masks_known = True
 
     def emit_special(
         self,
@@ -169,7 +168,9 @@ class _TokenBuilder:
         *,
         sampled: bool,
     ) -> None:
-        for token_id, content in attribute_text_segments(self.tokenizer, segments):
+        tokens = attribute_text_segments(self.tokenizer, segments)
+        self.masks_known &= tokens.has_content_attribution
+        for token_id, content in tokens:
             self.token_ids.append(token_id)
             self.message_indices.append(message_index)
             self.sampled_mask.append(sampled)
@@ -180,7 +181,9 @@ class _TokenBuilder:
         segments: list[tuple[str, bool]],
         message_index: int,
     ) -> None:
-        for token_id, content in attribute_text_segments(self.tokenizer, segments):
+        tokens = attribute_text_segments(self.tokenizer, segments)
+        self.masks_known &= tokens.has_content_attribution
+        for token_id, content in tokens:
             self.token_ids.append(token_id)
             self.message_indices.append(message_index)
             self.sampled_mask.append(content)
@@ -320,12 +323,8 @@ class PrimeQwen3Renderer(TokenRenderer):
         return RenderedTokens(
             token_ids=builder.token_ids,
             message_indices=builder.message_indices,
-            sampled_mask=(
-                builder.sampled_mask
-                if _get_offset_tokenizer(self._tokenizer) is not None
-                else []
-            ),
-            is_content=_content_mask_or_empty(self._tokenizer, builder.is_content),
+            sampled_mask=builder.sampled_mask if builder.masks_known else [],
+            is_content=builder.is_content if builder.masks_known else [],
             message_roles=[message.get("role") or "" for message in messages],
             message_tool_names=extract_message_tool_names(messages),
         )
@@ -702,12 +701,8 @@ class PrimeQwen3Renderer(TokenRenderer):
         return RenderedTokens(
             token_ids=builder.token_ids,
             message_indices=builder.message_indices,
-            sampled_mask=(
-                builder.sampled_mask
-                if _get_offset_tokenizer(self._tokenizer) is not None
-                else []
-            ),
-            is_content=_content_mask_or_empty(self._tokenizer, builder.is_content),
+            sampled_mask=builder.sampled_mask if builder.masks_known else [],
+            is_content=builder.is_content if builder.masks_known else [],
             message_roles=[message.get("role") or "" for message in new_messages],
             message_tool_names=extract_message_tool_names(new_messages),
         )

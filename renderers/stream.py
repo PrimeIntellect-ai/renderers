@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import Any
 
 from renderers.base import (
+    MediaPlaceholder,
     Message,
     MultiModalData,
     PlaceholderRange,
@@ -20,6 +21,9 @@ from renderers.base import (
 
 
 class _Tokens:
+    raw_media = False
+    """Whether to emit one token per image or clip, without processing it."""
+
     def __init__(
         self,
         tokenizer: Tokenizer,
@@ -39,6 +43,7 @@ class _Tokens:
         self.sampled_mask: list[bool] = [False] * n
         self.is_content: list[bool] = [False] * n
         self._content_known = True
+        self._placeholders: list[MediaPlaceholder] = []
         self._media = MultiModalData(
             mm_hashes={k: list(v) for k, v in media.mm_hashes.items()},
             mm_placeholders={k: list(v) for k, v in media.mm_placeholders.items()},
@@ -56,6 +61,11 @@ class _Tokens:
         )
         media.mm_items.setdefault(modality, []).append(item)
 
+    def add_placeholder(self, kind: str, part: Mapping[str, Any]) -> None:
+        """Record unprocessed media. The last token stands for it."""
+        offset = len(self.token_ids) - 1
+        self._placeholders.append(MediaPlaceholder(kind, offset, part))
+
     def rendered(self, messages: list[Message]) -> RenderedTokens:
         return RenderedTokens(
             token_ids=self.token_ids,
@@ -65,6 +75,7 @@ class _Tokens:
             message_roles=[m.get("role") or "" for m in messages],
             message_tool_names=extract_message_tool_names(messages),
             multi_modal_data=None if self._media.is_empty() else self._media,
+            media=self._placeholders,
         )
 
 

@@ -144,6 +144,18 @@ def test_deferred_multimodal_processing_keeps_one_logical_image_token():
 
     assert rendered.token_ids.count(18) == 1
     assert rendered.multi_modal_data is None
+    [media] = rendered.media
+    assert rendered.token_ids[media.offset] == 18
+    assert media.part["image"] is image
+
+
+def test_raw_images_need_one_placeholder_each():
+    part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    content = [{"type": "text", "text": "<image> and <image>"}, part]
+    with pytest.raises(ValueError, match="one <image> placeholder per image"):
+        Nemotron35Renderer(_Tokenizer()).render(
+            [{"role": "user", "content": content}], process_multimodal=False
+        )
 
 
 def test_two_images_produce_two_distinct_placeholder_ranges():

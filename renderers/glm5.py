@@ -39,6 +39,7 @@ from renderers.configs import (
     GLM53RendererConfig,
 )
 from renderers.parsing import parse_glm
+from renderers.qwen3_vl import IMAGE_TYPES
 from renderers.stream import TokenRenderer, TokenStream
 
 _TOOLS_HEADER = (
@@ -153,6 +154,9 @@ class GLM5Renderer(TokenRenderer):
             return "".join(parts)
         return str(content)
 
+    def _emit_preamble(self, out: TokenStream) -> None:
+        """Emit what a version of the template puts right after ``[gMASK]<sop>``."""
+
     def _emit_body(self, out: TokenStream, content: Any, msg_idx: int) -> None:
         """Emit a system, user or tool message body. Renderers for models that
         read images in the conversation override this to place the media."""
@@ -201,6 +205,7 @@ class GLM5Renderer(TokenRenderer):
         # they are not part of any message body.
         out.special(self._gmask)
         out.special(self._sop)
+        self._emit_preamble(out)
 
         # ── Tools in system prompt ──────────────────────────────────
         # The tools-header block is all scaffold by design — the tools
@@ -809,29 +814,9 @@ class GLM53Renderer(GLM5Renderer):
             message_tool_names=extract_message_tool_names(new_messages),
         )
 
-    def render(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> RenderedTokens:
-        rendered = super().render(
-            messages, tools=tools, add_generation_prompt=add_generation_prompt
-        )
-        # GLM-5.3's preamble belongs immediately after ``[gMASK]<sop>``.
-        prefix = [self._gmask, self._sop]
-        preamble = [self._system] + self._encode(
-            f"Reasoning Effort: {self.config.reasoning_effort.capitalize()}"
-        )
-        assert rendered.token_ids[:2] == prefix
-        insertion = len(prefix)
-        rendered.token_ids[insertion:insertion] = preamble
-        rendered.message_indices[insertion:insertion] = [-1] * len(preamble)
-        rendered.sampled_mask[insertion:insertion] = [False] * len(preamble)
-        if rendered.is_content:
-            rendered.is_content[insertion:insertion] = [False] * len(preamble)
-        return rendered
+    def _emit_preamble(self, out: TokenStream) -> None:
+        out.special(self._system)
+        out.text(f"Reasoning Effort: {self.config.reasoning_effort.capitalize()}")
 
     def _render_assistant(
         self,
@@ -900,7 +885,6 @@ class GLM53Renderer(GLM5Renderer):
             )
 
 
-_IMAGE_TYPES = ("image", "image_url")
 _UNSUPPORTED_MEDIA_TYPES = ("video", "video_url", "audio", "audio_url", "input_audio")
 
 
@@ -964,7 +948,7 @@ class GLM53FlashRenderer(GLM53Renderer):
             raise NotImplementedError(
                 f"GLM53FlashRenderer does not support {kind!r} content"
             )
-        if kind in _IMAGE_TYPES:
+        if kind in IMAGE_TYPES:
             if role not in ("system", "user", "tool"):
                 raise NotImplementedError(
                     f"GLM53FlashRenderer does not support images in {role!r} messages"
@@ -1002,13 +986,14 @@ class GLM53FlashRenderer(GLM53Renderer):
                 continue
             elif item.get("type") == "text":
                 text += item.get("text", "")
-            elif item.get("type") in _IMAGE_TYPES:
+            elif item.get("type") in IMAGE_TYPES:
                 out.text(text, msg_idx, is_content=True)
                 text = ""
                 # The placeholder stands for caller-provided image data (body
                 # content); the markers around it are template scaffolding.
                 out.special(self._begin_of_image, msg_idx)
                 out.special(self._image, msg_idx, is_content=True)
+                out.add_placeholder("image", item)
                 out.special(self._end_of_image, msg_idx)
         out.text(text, msg_idx, is_content=True)
 

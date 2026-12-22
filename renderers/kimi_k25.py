@@ -1048,6 +1048,8 @@ class KimiK25Renderer(TokenRenderer):
             # The model's forward takes the grid under Kimi's own key.
             item = {k: features[k] for k in ("pixel_values", "grid_thws")}
             out.add_media("image", image_hash, item, tokens=1)
+        else:
+            out.add_placeholder("image", part)
         out.special(self._media_end, msg_idx, is_sampled=is_sampled)
         out.text("\n", msg_idx, is_sampled=is_sampled)
 

@@ -240,6 +240,20 @@ class MultiModalData:
         return not (self.mm_hashes or self.mm_placeholders or self.mm_items)
 
 
+@dataclass(frozen=True)
+class MediaPlaceholder:
+    """An image, audio clip or video in a render with ``process_multimodal=False``.
+
+    ``offset`` is the index of the one token that stands for it. The inference
+    engine replaces that token with as many as the media needs. ``part`` is the
+    content part from the message.
+    """
+
+    kind: str
+    offset: int
+    part: Mapping[str, Any]
+
+
 @dataclass
 class RenderedTokens:
     """Result of rendering messages to tokens.
@@ -325,6 +339,10 @@ class RenderedTokens:
     ``multi_modal_data`` is populated by multimodal renderers (e.g.
     ``Qwen3VLRenderer``) when image / video content parts are present;
     text-only renderers leave it as ``None``.
+
+    ``media`` lists the images and audio clips in prompt order when rendering
+    with ``process_multimodal=False``. After a bridge it has only those of the
+    new messages.
     """
 
     token_ids: list[int] = field(default_factory=list)
@@ -334,6 +352,7 @@ class RenderedTokens:
     message_roles: list[str] = field(default_factory=list)
     message_tool_names: list[str | None] = field(default_factory=list)
     multi_modal_data: "MultiModalData | None" = None
+    media: list[MediaPlaceholder] = field(default_factory=list)
 
     def tokens_per_message(
         self, n_messages: int | None = None, *, sampled_only: bool = False
@@ -1689,12 +1708,15 @@ class RenderedTrainingSample:
     and ``mm_token_type_ids`` are populated only when a multimodal renderer
     actually emitted media (both ``None`` for text-only renderers and for
     text-only samples through a VLM renderer), so the text path is unchanged.
+    ``media`` replaces both with ``process_multimodal=False``, see
+    :class:`RenderedTokens`.
     """
 
     token_ids: list[int]
     loss_mask: list[bool]
     multi_modal_data: "MultiModalData | None" = None
     mm_token_type_ids: list[int] | None = None
+    media: list[MediaPlaceholder] = field(default_factory=list)
 
 
 def _build_mm_token_type_ids(
@@ -1722,6 +1744,7 @@ def build_training_sample(
     content_sft_roles: "set[str] | frozenset[str] | None" = None,
     ensure_final_stop: bool = False,
     message_loss_mask: list[bool | int] | None = None,
+    process_multimodal: bool = True,
 ) -> RenderedTrainingSample:
     """Build a :class:`RenderedTrainingSample` for supervised training.
 
@@ -1794,6 +1817,9 @@ def build_training_sample(
     emits them at the next message boundary. A synthesized final stop
     follows the final message's selection. Token ids are unaffected.
     ``None`` preserves the existing mask.
+
+    With ``process_multimodal=False``, images aren't processed: each one is a
+    single token, listed in ``media``, that the caller has to expand.
     """
     if message_loss_mask is not None:
         if len(message_loss_mask) != len(messages):
@@ -1805,7 +1831,15 @@ def build_training_sample(
             raise ValueError(
                 "message_loss_mask entries must be booleans or integers 0/1"
             )
-    rendered = renderer.render(messages, tools=tools)
+    # Text-only renderers have no such option, and nothing to process.
+    raw_media = not process_multimodal and is_multimodal(renderer)
+    if raw_media and not getattr(renderer, "supports_process_multimodal", False):
+        raise NotImplementedError(
+            f"{type(renderer).__name__} does not support process_multimodal=False"
+        )
+    rendered = renderer.render(
+        messages, tools=tools, **({"process_multimodal": False} if raw_media else {})
+    )
     has_sampled_info = len(rendered.sampled_mask) == len(rendered.token_ids)
     has_content_info = len(rendered.is_content) == len(rendered.token_ids)
     body_roles: "frozenset[str]"
@@ -1896,6 +1930,7 @@ def build_training_sample(
         loss_mask=loss_mask,
         multi_modal_data=mm,
         mm_token_type_ids=mm_token_type_ids,
+        media=rendered.media,
     )
 
 

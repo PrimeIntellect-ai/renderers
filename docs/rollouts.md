@@ -44,6 +44,10 @@ It returns `None` if the caller has to render the conversation again:
 
 A renderer can't help if the agent framework changes earlier messages itself.
 
+## Images and audio
+
+With `process_multimodal=False`, `render` and `bridge_to_next_turn` emit one token per image or audio clip and don't process it. `rendered.media` says which token stands for which content part. vLLM takes such a prompt together with the raw media and puts in the right number of tokens. `renderers.client.generate(..., process_multimodal=False)` sends both.
+
 ## Prefix stability
 
 `renderer.is_prefix_stable` is `True` if a rendered conversation that ends with an assistant message is always a prefix of the same conversation with more messages. The system prompt, tools and config have to stay the same.

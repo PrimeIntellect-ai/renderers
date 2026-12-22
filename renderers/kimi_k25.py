@@ -1021,7 +1021,8 @@ class KimiK25Renderer(TokenRenderer):
 
         ``is_suffix`` mirrors the template's hist/suffix split — historical
         assistants strip ``reasoning_content`` (template emits literal
-        ``<think></think>``), suffix assistants preserve it.
+        ``<think></think>``), suffix assistants preserve it unless ``thinking``
+        is off.
         """
         content = msg.get("content")
         reasoning_content: str = ""
@@ -1066,7 +1067,7 @@ class KimiK25Renderer(TokenRenderer):
         # ``render`` (also is_sampled=True; it's the model's stop
         # signal). On assistant tokens ``is_content == sampled_mask`` by
         # construction.
-        if is_suffix:
+        if is_suffix and self.config.thinking:
             out.text(
                 f"<think>{reasoning_content}</think>",
                 msg_idx,

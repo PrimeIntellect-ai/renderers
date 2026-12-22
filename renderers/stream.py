@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 from renderers.base import (
     MediaPlaceholder,
@@ -212,12 +212,42 @@ class BufferedTokenStream(_Tokens):
         self.is_content.append(is_content)
 
 
+def as_vllm_does(message: Message, content_format: str) -> Message:
+    """The message as vLLM passes it to a chat template.
+
+    Null content is empty. Several text parts are joined with newlines in a tool
+    result, and in every message if the template doesn't know parts (``"string"``).
+    In that case vLLM drops empty parts first.
+    """
+    content = message.get("content")
+    changed = message.copy()
+    if content is None:
+        changed["content"] = ""
+    elif (
+        isinstance(content, list)
+        and (content_format == "string" or message.get("role") == "tool")
+        and all(
+            isinstance(part, Mapping) and part.get("type") == "text" for part in content
+        )
+    ):
+        texts = [part.get("text") or "" for part in content]
+        if content_format == "string":
+            texts = [text for text in texts if text]
+        changed["content"] = "\n".join(texts)
+    return changed
+
+
 class TokenRenderer:
     """Base class of the hand-written renderers.
 
     A renderer implements ``_render_messages`` and ``_bridge``. Both get at least
     one message, and ``_bridge`` gets none of the assistant's.
     """
+
+    # vLLM's name for what the model's chat template reads: ``"string"``, or
+    # ``"openai"`` for lists of parts, too. ``None`` if the model has no template
+    # and its own encoder reads the messages as they are.
+    content_format: Literal["string", "openai"] | None = "openai"
 
     # Whether the order of tool results depends on the order of the calls.
     supports_previous_tool_call_ids = False
@@ -236,8 +266,15 @@ class TokenRenderer:
         if not messages:
             raise ValueError("No messages provided.")
         return self._render_messages(
-            messages, tools=tools, add_generation_prompt=add_generation_prompt
+            self._as_vllm_does(messages),
+            tools=tools,
+            add_generation_prompt=add_generation_prompt,
         )
+
+    def _as_vllm_does(self, messages: list[Message]) -> list[Message]:
+        if (content_format := self.content_format) is None:
+            return messages
+        return [as_vllm_does(message, content_format) for message in messages]
 
     def _render_messages(
         self,
@@ -268,7 +305,10 @@ class TokenRenderer:
         if self.supports_previous_tool_call_ids:
             kwargs["previous_tool_call_ids"] = previous_tool_call_ids
         return self._bridge(
-            previous_prompt_ids, previous_completion_ids, new_messages, **kwargs
+            previous_prompt_ids,
+            previous_completion_ids,
+            self._as_vllm_does(new_messages),
+            **kwargs,
         )
 
     def render_ids(

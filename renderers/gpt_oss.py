@@ -124,6 +124,8 @@ def _arguments_to_str(arguments: Any) -> str:
 class GptOssRenderer(TokenRenderer):
     """Deterministic message → token renderer for OpenAI gpt-oss (harmony)."""
 
+    content_format = None
+
     @property
     def is_prefix_stable(self) -> bool:
         """Whether full renders preserve completed conversation prefixes."""

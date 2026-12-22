@@ -1,3 +1,4 @@
+import json
 import logging
 import threading
 from collections.abc import Mapping
@@ -119,6 +120,18 @@ class Message(TypedDict, total=False):
     name: str
     reasoning: str
     reasoning_content: str
+
+
+def load_json(text: str) -> Any:
+    """Decode JSON that a model wrote. Bad input only raises ``ValueError``.
+
+    ``json.loads`` raises ``RecursionError`` for deep nesting, which a model that
+    repeats itself does sample.
+    """
+    try:
+        return json.loads(text)
+    except RecursionError:
+        raise ValueError("JSON is nested too deeply") from None
 
 
 def message_reasoning(message: Mapping[str, Any]) -> str | None:
@@ -573,9 +586,9 @@ class ToolCallParseStatus(StrEnum):
     contract). Schema validation — required fields, argument types — is
     the *tool*'s job and is intentionally not done here. Tool-*name*
     lookup is the one exception, and only where the reference inference
-    parser does it: vLLM ≥ 0.24 aliases ``glm45``/``glm47`` to a parser
-    with ``validate_tool_names=True`` that silently drops any call whose
-    name isn't in the request's tool list. ``parse_glm`` mirrors that as
+    parser does it: vLLM's parsers for GLM and MiniMax set
+    ``validate_tool_names=True`` and silently drop any call whose
+    name isn't in the request's tool list. Our parsers mirror that as
     ``UNKNOWN_TOOL`` (when ``tools`` is passed) so train-side parsing
     agrees with what an eval client sees from the engine — but keeps the
     attempt visible instead of swallowing it.

@@ -19,6 +19,7 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -219,10 +220,6 @@ class GLM45Renderer(TokenRenderer):
             think_end_id=self._think_end,
             tool_call_id=self._tool_call_tok,
             tool_call_end_id=self._tool_call_end_tok,
-            arg_key_id=self._arg_key,
-            arg_key_end_id=self._arg_key_end,
-            arg_value_id=self._arg_value,
-            arg_value_end_id=self._arg_value_end,
             tools=tools,
             thinking_enabled=self.config.enable_thinking,
         )
@@ -400,8 +397,8 @@ class GLM45Renderer(TokenRenderer):
             # per-argument rendering below still works.
             if isinstance(arguments, str):
                 try:
-                    arguments = json.loads(arguments)
-                except json.JSONDecodeError:
+                    arguments = load_json(arguments)
+                except ValueError:
                     arguments = {}
             if isinstance(arguments, dict):
                 for arg_name, arg_value in arguments.items():

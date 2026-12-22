@@ -20,8 +20,9 @@ from renderers.base import (
     Message,
     ParsedResponse,
     RenderedTokens,
-    ToolSpec,
     Tokenizer,
+    ToolSpec,
+    load_json,
     message_reasoning,
     reject_assistant_in_extension,
     resolve_thinking_retention,
@@ -386,8 +387,8 @@ class MiniMaxM2Renderer(TokenRenderer):
                 # per-argument rendering below still works.
                 if isinstance(arguments, str):
                     try:
-                        arguments = json.loads(arguments)
-                    except json.JSONDecodeError:
+                        arguments = load_json(arguments)
+                    except ValueError:
                         arguments = {}
                 if isinstance(arguments, dict):
                     for arg_name, arg_value in arguments.items():

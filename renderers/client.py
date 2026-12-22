@@ -842,7 +842,7 @@ def _media_url(source: Any) -> Any:
 def _has_media(messages: list[Message]) -> bool:
     return any(
         part.get("type") in _MEDIA_TYPES
-        or (part.get("type") is None and not _MEDIA_TYPES.isdisjoint(part))
+        or (part.get("type") is None and any(part.get(key) for key in _MEDIA_TYPES))
         for message in messages
         if isinstance(content := message.get("content"), list)
         for part in content

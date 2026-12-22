@@ -26,6 +26,7 @@ from renderers.base import (
 from renderers.client import (
     OverlongPromptError,
     _content_part,
+    _has_media,
     _resolve_max_prompt_len,
     _parse_compact_logprobs,
     _parse_completion_top_logprobs,
@@ -606,6 +607,12 @@ def test_generate_refuses_images_for_a_text_model():
             )
         )
     assert client.calls == []
+
+
+def test_empty_media_keys_are_not_media():
+    """``Dataset.from_list`` adds the keys of the other parts, set to ``None``."""
+    assert not _has_media([{"role": "user", "content": [{"text": "a", "image": None}]}])
+    assert _has_media([{"role": "user", "content": [{"image": "a.png", "text": None}]}])
 
 
 def test_generate_refuses_a_long_prompt_with_images():

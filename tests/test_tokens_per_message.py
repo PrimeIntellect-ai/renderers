@@ -70,7 +70,8 @@ def test_tokens_per_message_sampled_lt_total_for_assistant(model_name, renderer)
     The template wraps an assistant turn with at least one role-tag
     token (``<|im_start|>assistant\\n`` or equivalent) that the model
     doesn't sample at inference. Skips renderers that opt out of
-    ``sampled_mask`` (DefaultRenderer).
+    ``sampled_mask`` (DefaultRenderer) and templates with no generation
+    prompt, where the model samples the role tag too.
     """
     msgs = [
         {"role": "user", "content": "Hi"},
@@ -78,6 +79,10 @@ def test_tokens_per_message_sampled_lt_total_for_assistant(model_name, renderer)
     ]
     rendered = renderer.render(msgs)
     if not rendered.sampled_mask:
+        return
+    if renderer.render_ids(msgs[:1], add_generation_prompt=True) == renderer.render_ids(
+        msgs[:1]
+    ):
         return
 
     total = rendered.tokens_per_message()

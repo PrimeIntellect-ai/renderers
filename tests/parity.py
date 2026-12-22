@@ -290,18 +290,8 @@ MODEL_CATALOG = (
     ),
     _model("thinkingmachines/Inkling", bridge=True),
     _model("thinkingmachines/Inkling-Small", bridge=True),
-    _model(
-        "thinkingmachines/Inkling-2-Small",
-        shared=False,
-        roundtrip=False,
-        kwarg_values={"reasoning_effort": (None,)},
-    ),
-    _model(
-        "thinkingmachines/Inkling-2-Mini",
-        shared=False,
-        roundtrip=False,
-        kwarg_values={"reasoning_effort": (None,)},
-    ),
+    _model("thinkingmachines/Inkling-2-Small", bridge=True),
+    _model("thinkingmachines/Inkling-2-Mini", bridge=True),
     _model(
         "Qwen/Qwen2.5-0.5B-Instruct",
         renderer="default",

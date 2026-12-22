@@ -1,98 +1,172 @@
-"""Template-parity text renderer for Thinking Machines Inkling 2."""
+"""Inkling 2 renderer — ``thinkingmachines/Inkling-2-Small`` and ``-Mini``.
+
+The template is token-delimited. A message is a run of blocks, each closed by
+``<|end_message|>``; an assistant turn then ends with
+``<|content_model_end_sampling|>``:
+
+    <|message_{role}|>[name] <|content_{kind}|> body <|end_message|>
+
+An optional tool declaration comes first. A ``Thinking effort level: N`` system
+block precedes the first non-system message, or ends an all-system
+conversation. There is no generation prompt: the model samples its whole turn,
+starting with ``<|message_model|>``.
+
+Every structural piece is a special token, so each body is encoded on its own,
+and delimiters that appear literally in a body stay ordinary text.
+
+Images are not supported; the renderer rejects them.
+"""
 
 from __future__ import annotations
 
-import re
+import json
+from dataclasses import dataclass, field
+from typing import Any
 
 from renderers.base import (
     Message,
     ParsedResponse,
+    ParsedToolCall,
     RenderedTokens,
+    Tokenizer,
     ToolCallParseStatus,
     ToolSpec,
+    _content_mask_or_empty,
     extract_message_tool_names,
+    message_reasoning,
+    resolve_thinking_retention,
+    should_rerender_for_thinking_retention,
 )
-from renderers.configs import Inkling2RendererConfig
-from renderers.default import DefaultRenderer, _decode_tool_call_arguments
-from renderers.inkling import _classify_part
-from renderers.parsers import Inkling2ToolParser, _token_id
+from renderers.configs import INKLING2_EFFORT_MAP, Inkling2RendererConfig
+from renderers.inkling import _classify_part, _format_effort_number
 from renderers.parsing import _strip_stop_tokens
 
 
-_TEMPLATE_TOKEN = re.compile(r"<\|[a-z_0-9]+\|>")
-# A lone surrogate cannot occur in UTF-8 text. It stays in Python's rendered
-# template and is removed before any text is passed to the tokenizer.
-_TEMPLATE_BOUNDARY = "\ud800"
+@dataclass
+class _Stream:
+    """Token ids and their attribution, as :class:`RenderedTokens` stores them."""
+
+    ids: list[int] = field(default_factory=list)
+    message_indices: list[int] = field(default_factory=list)
+    sampled: list[bool] = field(default_factory=list)
+    is_content: list[bool] = field(default_factory=list)
+
+    def add(
+        self,
+        ids: list[int],
+        message_index: int = -1,
+        *,
+        sampled: bool = False,
+        is_content: bool = False,
+    ) -> None:
+        self.ids.extend(ids)
+        self.message_indices.extend([message_index] * len(ids))
+        self.sampled.extend([sampled] * len(ids))
+        self.is_content.extend([is_content] * len(ids))
+
+    def rendered(self, tokenizer: Tokenizer, messages: list[Message]) -> RenderedTokens:
+        return RenderedTokens(
+            token_ids=self.ids,
+            message_indices=self.message_indices,
+            message_roles=[message["role"] for message in messages],
+            message_tool_names=extract_message_tool_names(messages),
+            sampled_mask=self.sampled,
+            is_content=_content_mask_or_empty(tokenizer, self.is_content),
+        )
 
 
-class Inkling2Renderer(DefaultRenderer):
-    """Use the model template for IDs and attribute its text-only message blocks."""
+class Inkling2Renderer:
+    """Deterministic message → token renderer for Inkling 2 (text only)."""
 
-    config: Inkling2RendererConfig
+    @property
+    def is_prefix_stable(self) -> bool:
+        """Whether full renders preserve completed conversation prefixes."""
+        # Reused tool-call IDs can change names resolved for earlier tool responses.
+        return False
 
-    def __init__(self, tokenizer, config: Inkling2RendererConfig | None = None):
-        super().__init__(tokenizer, config or Inkling2RendererConfig())
+    def __init__(
+        self, tokenizer: Tokenizer, config: Inkling2RendererConfig | None = None
+    ):
+        self._tokenizer = tokenizer
+        self.config = config or Inkling2RendererConfig()
         # The template keeps every historical reasoning block.
-        self.effective_thinking_retention = "all"
-        self._message_system_id = self._special_token_id("<|message_system|>")
-        self._content_text_id = self._special_token_id("<|content_text|>")
-        self._end_message_id = self._special_token_id("<|end_message|>")
-        self._model_end_sampling_id = self._special_token_id(
-            "<|content_model_end_sampling|>"
+        self.effective_thinking_retention = resolve_thinking_retention(
+            self.config, "all"
         )
-        self._marked_chat_template = _TEMPLATE_TOKEN.sub(
-            lambda match: f"{_TEMPLATE_BOUNDARY}{match[0]}{_TEMPLATE_BOUNDARY}",
-            tokenizer.get_chat_template(),
-        )
-        self._native_parser = (
-            self._tool_parser
-            if isinstance(self._tool_parser, Inkling2ToolParser)
-            else Inkling2ToolParser(tokenizer)
+        effort = self.config.reasoning_effort
+        self._effort = _format_effort_number(
+            INKLING2_EFFORT_MAP[effort] if isinstance(effort, str) else float(effort)
         )
 
-    def _special_token_id(self, token: str) -> int:
-        tid = _token_id(self._tokenizer, token)
-        if tid is None:
+        self._roles = {
+            "user": self._token_id("<|message_user|>"),
+            "assistant": self._token_id("<|message_model|>"),
+            "system": self._token_id("<|message_system|>"),
+            "tool": self._token_id("<|message_tool|>"),
+        }
+        self._text = self._token_id("<|content_text|>")
+        self._thinking = self._token_id("<|content_thinking|>")
+        self._xml = self._token_id("<|content_xml|>")
+        self._tool_json = self._token_id("<|content_invoke_tool_json|>")
+        self._content_kinds = {
+            self._text,
+            self._thinking,
+            self._tool_json,
+            self._token_id("<|content_invoke_tool_text|>"),
+            self._token_id("<|content_tool_error|>"),
+        }
+        self._end_message = self._token_id("<|end_message|>")
+        self._end_sampling = self._token_id("<|content_model_end_sampling|>")
+
+    def _token_id(self, token: str) -> int:
+        tid = self._tokenizer.convert_tokens_to_ids(token)
+        if not isinstance(tid, int) or tid == self._tokenizer.unk_token_id:
             raise ValueError(
                 f"Inkling 2 tokenizer is missing the special token {token!r}"
             )
         return tid
 
-    def get_stop_token_ids(self) -> list[int]:
-        return [self._model_end_sampling_id]
-
-    def _template_kwargs(self) -> dict:
-        kwargs = super()._template_kwargs()
-        if self.config.reasoning_effort is not None:
-            kwargs["reasoning_effort"] = self.config.reasoning_effort
-        return kwargs
-
-    def _encode_ordinary(self, text: str) -> list[int]:
+    def _encode(self, text: str) -> list[int]:
+        """Encode body text; delimiters spelled out in it are not special."""
+        if not text:
+            return []
         return self._tokenizer.encode(
             text, add_special_tokens=False, split_special_tokens=True
         )
 
-    def _apply(self, messages, *, tools=None, add_generation_prompt=False) -> list[int]:
-        text = self._tokenizer.apply_chat_template(
-            _decode_tool_call_arguments(messages),
-            chat_template=self._marked_chat_template,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
-            tokenize=False,
-            **self._template_kwargs(),
-        )
-        parts = text.split(_TEMPLATE_BOUNDARY)
-        # With no literal delimiters in the text, tokenize the entire prompt in
-        # one pass. Otherwise, only markers emitted by the template are special.
-        if not any("<|" in part for part in parts[::2]):
-            return self._tokenizer.encode("".join(parts), add_special_tokens=False)
-        ids: list[int] = []
-        for index, part in enumerate(parts):
-            if index % 2:
-                ids.append(self._special_token_id(part))
-            elif part:
-                ids.extend(self._encode_ordinary(part))
-        return ids
+    def _decode(self, ids: list[int]) -> str:
+        return self._tokenizer.decode(ids, skip_special_tokens=False) if ids else ""
+
+    # ── Render ───────────────────────────────────────────────────────
+
+    def render(
+        self,
+        messages: list[Message],
+        *,
+        tools: list[ToolSpec] | None = None,
+        add_generation_prompt: bool = False,  # noqa: ARG002 — the template has none
+    ) -> RenderedTokens:
+        if not messages:
+            raise ValueError("No messages provided.")
+
+        stream = _Stream()
+        if tools:
+            self._add_block(
+                stream,
+                self._header("system", "tool_declare"),
+                self._xml,
+                _tool_declaration(tools),
+            )
+        tool_names = _tool_names_by_call_id(messages)
+        effort_pending = True
+        for index, message in enumerate(messages):
+            if effort_pending and message["role"] != "system":
+                self._add_effort(stream)
+                effort_pending = False
+            self._add_message(stream, message, index, tool_names)
+        if effort_pending:
+            self._add_effort(stream)
+        return stream.rendered(self._tokenizer, messages)
 
     def render_ids(
         self,
@@ -101,130 +175,105 @@ class Inkling2Renderer(DefaultRenderer):
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
     ) -> list[int]:
-        for message in messages:
-            content = message.get("content")
-            if isinstance(content, list):
-                for part in content:
-                    kind, _ = _classify_part(part)
-                    if kind != "text":
-                        raise ValueError(
-                            f"Inkling2Renderer is text-only and does not support {kind} content"
-                        )
-        return super().render_ids(
+        return self.render(
             messages, tools=tools, add_generation_prompt=add_generation_prompt
-        )
+        ).token_ids
 
-    def render(
+    def _header(self, role: str, name: str = "") -> list[int]:
+        if role not in self._roles:
+            raise ValueError(f"Unknown message role: {role}")
+        return [self._roles[role], *self._encode(name)]
+
+    def _add_block(
         self,
-        messages: list[Message],
+        stream: _Stream,
+        header: list[int],
+        kind: int,
+        body: str,
+        index: int = -1,
         *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> RenderedTokens:
-        if not messages:
-            return super().render(
-                messages, tools=tools, add_generation_prompt=add_generation_prompt
-            )
-        ids = self.render_ids(
-            messages, tools=tools, add_generation_prompt=add_generation_prompt
+        sampled: bool = False,
+        body_is_content: bool = False,
+    ) -> None:
+        # The model samples its turn whole, so there the markers count as content.
+        stream.add([*header, kind], index, sampled=sampled, is_content=sampled)
+        stream.add(
+            self._encode(body),
+            index,
+            sampled=sampled,
+            is_content=sampled or body_is_content,
         )
-        indices = [-1] * len(ids)
-        sampled = [False] * len(ids)
-        is_content = [False] * len(ids)
+        stream.add([self._end_message], index, sampled=sampled, is_content=sampled)
 
-        # A bodyless system message yields just the tools and effort scaffold.
-        # The template moves effort after the leading system messages, so
-        # incremental prefix lengths would count it against the first system.
-        scaffold = self._apply([{"role": "system", "content": []}], tools=tools)
-        offset = len(scaffold) - 1 - scaffold[::-1].index(self._message_system_id)
-        effort_len = len(scaffold) - offset
-        effort_pending = True
-
-        # The template concatenates all matching function names for an unnamed
-        # tool result, including reused IDs later in the conversation.
-        tool_names: dict[str, list[str]] = {}
-        for message in messages:
-            if message["role"] == "assistant":
-                for call in message.get("tool_calls") or []:
-                    if call_id := call.get("id"):
-                        tool_names.setdefault(call_id, []).append(
-                            call["function"]["name"]
-                        )
-
-        for index, message in enumerate(messages):
-            role = message["role"]
-            if effort_pending and role != "system":
-                offset += effort_len
-                effort_pending = False
-
-            template_message: Message = message
-            if role == "tool" and not message.get("name"):
-                name = "".join(tool_names.get(message.get("tool_call_id", ""), []))
-                template_message = message.copy()
-                template_message["name"] = name
-            standalone = self._apply([template_message])
-            span = (
-                standalone[:-effort_len]
-                if role == "system"
-                else standalone[effort_len:]
-            )
-            end = offset + len(span)
-            if span != ids[offset:end]:
-                raise ValueError("Inkling 2 template changed a message's token span")
-
-            indices[offset:end] = [index] * len(span)
-            if role == "assistant":
-                # The template supplies no generation prefill. The entire turn,
-                # including its first role/content markers, is sampled.
-                sampled[offset:end] = [True] * len(span)
-                is_content[offset:end] = [True] * len(span)
-            else:
-                is_content[offset:end] = self._text_content_mask(message, span)
-            offset = end
-
-        return RenderedTokens(
-            token_ids=ids,
-            message_indices=indices,
-            message_roles=[message["role"] for message in messages],
-            message_tool_names=extract_message_tool_names(messages),
-            sampled_mask=sampled,
-            is_content=is_content,
+    def _add_effort(self, stream: _Stream) -> None:
+        self._add_block(
+            stream,
+            self._header("system"),
+            self._text,
+            f"Thinking effort level: {self._effort}",
         )
 
-    def _text_content_mask(self, message: Message, ids: list[int]) -> list[bool]:
-        mask = [False] * len(ids)
+    def _add_message(
+        self,
+        stream: _Stream,
+        message: Message,
+        index: int,
+        tool_names: dict[str, str],
+    ) -> None:
+        role = message["role"]
+        name = message.get("name") or ""
+        if role == "tool":
+            name = name or tool_names.get(message.get("tool_call_id") or "", "")
+        elif role != "assistant":
+            name = ""
+        header = self._header(role, name)
+        sampled = role == "assistant"
+        reasoning = message_reasoning(message) if sampled else None
+        tool_calls = (message.get("tool_calls") or []) if sampled else []
+
+        if reasoning:
+            self._add_block(
+                stream, header, self._thinking, reasoning, index, sampled=True
+            )
+
         content = message.get("content")
-        parts = [content] if isinstance(content, str) else (content or [])
-        start = 0
-        for part in parts:
-            _, body = _classify_part(part)
-            body_ids = self._encode_ordinary(body)
-            body_start = ids.index(self._content_text_id, start) + 1
-            end = body_start + len(body_ids)
-            if ids[body_start : end + 1] != [*body_ids, self._end_message_id]:
-                raise ValueError("Inkling 2 text body does not match its template span")
-            mask[body_start:end] = [True] * len(body_ids)
-            start = end + 1
-        return mask
+        if content == "" and (reasoning or tool_calls):
+            content = None
+        for part in [content] if isinstance(content, str) else content or []:
+            kind, body = _classify_part(part)
+            if kind != "text":
+                raise ValueError(
+                    f"Inkling2Renderer is text-only and does not support {kind} content"
+                )
+            self._add_block(
+                stream,
+                header,
+                self._text,
+                body,
+                index,
+                sampled=sampled,
+                body_is_content=True,
+            )
 
-    def _can_bridge_completion(self, ids: list[int]) -> bool:
-        if not ids:
-            return False
-        stop = self._model_end_sampling_id
-        if ids[-1] == stop:
-            return ids.count(stop) == 1
-        if ids[-1] != self._end_message_id or stop in ids:
-            return False
+        for call in tool_calls:
+            call_name, payload = _tool_invocation(call)
+            if name and name != call_name:
+                raise ValueError(
+                    f"assistant name {name} does not match its tool call {call_name}"
+                )
+            self._add_block(
+                stream,
+                self._header("assistant", call_name),
+                self._tool_json,
+                payload,
+                index,
+                sampled=True,
+            )
 
-        # The reference bridge can append to a complete tool call even when
-        # sampling ended before emitting the stop token.
-        _, calls = self._native_parser.extract(ids)
-        return (
-            bool(calls)
-            and all(call.status == ToolCallParseStatus.OK for call in calls)
-            and calls[-1].token_span is not None
-            and calls[-1].token_span[1] == len(ids)
-        )
+        if sampled:
+            stream.add([self._end_sampling], index, sampled=True, is_content=True)
+
+    # ── Bridge ───────────────────────────────────────────────────────
 
     def bridge_to_next_turn(
         self,
@@ -236,16 +285,17 @@ class Inkling2Renderer(DefaultRenderer):
     ) -> RenderedTokens | None:
         """Append user and tool messages after a sampling stop or closed tool call.
 
-        The template renders each message independently of its neighbours, so the
-        extension is the template's own span for every new message. A truncated
-        turn needs a close the template would add, and an unnamed tool result
-        takes its name from the issuing assistant, which ``new_messages`` omits;
-        both decline so the caller re-renders.
+        A truncated turn needs a close the template would add, and an unnamed
+        tool result takes its name from the issuing assistant, which
+        ``new_messages`` omits; both decline so the caller re-renders.
         """
         if (
             not previous_prompt_ids
             or not new_messages
             or not self._can_bridge_completion(previous_completion_ids)
+            or should_rerender_for_thinking_retention(
+                self.effective_thinking_retention, new_messages
+            )
         ):
             return None
         for message in new_messages:
@@ -259,49 +309,200 @@ class Inkling2Renderer(DefaultRenderer):
             ):
                 return None
 
-        effort_len = len(self._apply([{"role": "system", "content": []}]))
-        ids = [*previous_prompt_ids, *previous_completion_ids]
-        indices = [-1] * len(ids)
-        is_content = [False] * len(ids)
+        stream = _Stream()
+        stream.add([*previous_prompt_ids, *previous_completion_ids])
         for index, message in enumerate(new_messages):
-            span = self.render_ids([message])[effort_len:]
-            ids.extend(span)
-            indices.extend([index] * len(span))
-            is_content.extend(self._text_content_mask(message, span))
-        return RenderedTokens(
-            token_ids=ids,
-            message_indices=indices,
-            message_roles=[message["role"] for message in new_messages],
-            message_tool_names=extract_message_tool_names(new_messages),
-            sampled_mask=[False] * len(ids),
-            is_content=is_content,
+            self._add_message(stream, message, index, {})
+        return stream.rendered(self._tokenizer, new_messages)
+
+    def _can_bridge_completion(self, ids: list[int]) -> bool:
+        if not ids:
+            return False
+        if ids[-1] == self._end_sampling:
+            return ids.count(self._end_sampling) == 1
+        if ids[-1] != self._end_message or self._end_sampling in ids:
+            return False
+
+        # The reference bridge can append to a complete tool call even when
+        # sampling ended before emitting the stop token.
+        calls = self._parse(ids).tool_calls
+        return (
+            bool(calls)
+            and all(call.status == ToolCallParseStatus.OK for call in calls)
+            and calls[-1].token_span is not None
+            and calls[-1].token_span[1] == len(ids)
         )
+
+    # ── Parse ────────────────────────────────────────────────────────
+
+    def get_stop_token_ids(self) -> list[int]:
+        return [self._end_sampling]
 
     def parse_response(
         self,
         token_ids: list[int],
         *,
         tools: list[ToolSpec] | None = None,  # noqa: ARG002 — native JSON needs no schema
-        prompt_ids: list[int] | None = None,  # noqa: ARG002 — no generation prefill
+        prompt_ids: list[int] | None = None,
     ) -> ParsedResponse:
-        ids = _strip_stop_tokens(token_ids, set(self.get_stop_token_ids()))
-        if (
-            self._tool_parser is not None
-            and self._tool_parser is not self._native_parser
-        ):
-            ids, tool_calls = self._tool_parser.extract(ids)
-        else:
-            tool_calls = []
+        ids = _strip_stop_tokens(token_ids, {self._end_sampling})
+        if not self._ends_in_reasoning(prompt_ids or []):
+            return self._parse(ids)
+        # A partial assistant prefix opened the reasoning block; reopen it here.
+        parsed = self._parse([self._thinking, *ids])
+        for call in parsed.tool_calls:
+            if call.token_span is not None:
+                start, end = call.token_span
+                call.token_span = (start - 1, end - 1)
+        return parsed
 
-        response = self._native_parser.parse(
-            ids, parse_tools=self._tool_parser is self._native_parser
+    def _ends_in_reasoning(self, ids: list[int]) -> bool:
+        boundaries = {self._end_message, self._end_sampling, *self._content_kinds}
+        last = next((token for token in reversed(ids) if token in boundaries), None)
+        return last == self._thinking
+
+    def _parse(self, ids: list[int]) -> ParsedResponse:
+        model = self._roles["assistant"]
+        content: list[int] = []
+        reasoning: list[int] | None = None
+        reasoning_complete = True
+        tool_calls: list[ParsedToolCall] = []
+
+        starts = [i for i, token in enumerate(ids) if i == 0 or token == model]
+        for start, end in zip(starts, [*starts[1:], len(ids)]):
+            header_start = start + (ids[start] == model)
+            segment_end = next(
+                (i for i in range(header_start, end) if ids[i] == self._end_message),
+                end,
+            )
+            terminated = segment_end < end
+            markers = [
+                i
+                for i in range(header_start, segment_end)
+                if ids[i] in self._content_kinds
+            ]
+            if not markers:
+                content.extend(ids[header_start:segment_end])
+                continue
+
+            for position, marker in enumerate(markers):
+                first = position == 0
+                last = position + 1 == len(markers)
+                block_end = segment_end if last else markers[position + 1]
+                # A new content marker also ends the block it follows.
+                closed = terminated or not last
+                body = ids[marker + 1 : block_end]
+                if ids[marker] == self._thinking:
+                    reasoning = [*(reasoning or []), *body]
+                    reasoning_complete = closed
+                elif ids[marker] == self._tool_json:
+                    header = ids[header_start:marker] if first else []
+                    tool_calls.append(
+                        _parse_tool_call(
+                            self._decode(header).strip(),
+                            self._decode(body),
+                            (
+                                start if first else marker,
+                                block_end + (last and terminated),
+                            ),
+                            closed,
+                        )
+                    )
+                else:
+                    content.extend(body)
+
+        return ParsedResponse(
+            content=self._decode(content),
+            reasoning_content=None if reasoning is None else self._decode(reasoning),
+            reasoning_complete=reasoning_complete,
+            tool_calls=tool_calls,
         )
-        if self._reasoning_parser is not None and response.reasoning_content is None:
-            reasoning, content = self._reasoning_parser.extract(response.content)
-            response.reasoning_content = reasoning
-            response.content = content
-        response.tool_calls.extend(tool_calls)
-        return response
+
+
+def _dumps(value: Any, *, sort_keys: bool = False) -> str:
+    return json.dumps(
+        value, ensure_ascii=False, separators=(",", ":"), sort_keys=sort_keys
+    )
+
+
+def _tool_declaration(tools: list[ToolSpec]) -> str:
+    specs = []
+    for tool in tools:
+        function = tool.get("function", tool)
+        specs.append(
+            {
+                "description": function.get("description") or "",
+                "name": function["name"],
+                "parameters": function.get("parameters") or {},
+                "type": tool.get("type") or "function",
+            }
+        )
+    return _dumps(specs, sort_keys=True)
+
+
+def _tool_names_by_call_id(messages: list[Message]) -> dict[str, str]:
+    """Function name per call ID, for tool results that carry no name.
+
+    The template concatenates the names of every call that shares the ID,
+    including calls made later in the conversation.
+    """
+    names: dict[str, str] = {}
+    for message in messages:
+        if message["role"] != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            if call_id := call.get("id"):
+                names[call_id] = names.get(call_id, "") + call["function"]["name"]
+    return names
+
+
+def _tool_invocation(call: Any) -> tuple[str, str]:
+    """Return a tool call's function name and its ``<|content_invoke_tool_json|>`` body."""
+    function = call.get("function") or {}
+    name = function.get("name")
+    if not isinstance(name, str):
+        raise ValueError("tool call function name must be a string")
+    arguments = function.get("arguments") or {}
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments) or {}
+        except ValueError as exc:
+            raise ValueError("tool call arguments must be a JSON object") from exc
+    if not isinstance(arguments, dict):
+        raise ValueError("tool call arguments must be a JSON object")
+    # The template sorts only the top-level keys.
+    ordered = {key: arguments[key] for key in sorted(arguments)}
+    return name, _dumps({"name": name, "args": ordered})
+
+
+def _parse_tool_call(
+    header: str, payload: str, span: tuple[int, int], closed: bool
+) -> ParsedToolCall:
+    call = ParsedToolCall(
+        raw=payload, name=header or None, arguments=payload, token_span=span
+    )
+    if not closed:
+        call.status = ToolCallParseStatus.UNCLOSED_BLOCK
+        return call
+
+    try:
+        parsed = json.loads(payload)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        call.status = ToolCallParseStatus.INVALID_JSON
+        return call
+
+    name = parsed.get("name", header)
+    arguments = parsed.get("args", parsed.get("arguments", {}))
+    if not isinstance(name, str) or not isinstance(arguments, dict):
+        call.status = ToolCallParseStatus.MALFORMED_STRUCTURE
+        return call
+    call.name = name.strip() or header or None
+    call.arguments = arguments
+    if call.name is None:
+        call.status = ToolCallParseStatus.MISSING_NAME
+    return call
 
 
 __all__ = ["Inkling2Renderer"]

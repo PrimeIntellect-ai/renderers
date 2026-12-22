@@ -13,16 +13,15 @@ from tests.model_assets import load_test_tokenizer as load_tokenizer
 pytestmark = pytest.mark.model
 
 # Exercise every renderer with a typed thinking-retention bridge, including inherited
-# family variants. The template-parity Inkling 2 renderer has no bridge policy.
-_EXCLUDED = {"inkling-2"}
+# family variants.
 _CASES = {}
 for _case in MODEL_CATALOG:
-    if _case.resolved_renderer in _EXCLUDED:
-        continue
     _CASES.setdefault(_case.resolved_renderer, _case.model)
 
 _GLM = {"glm-4.5", "glm-5", "glm-5.1", "glm-5.3", "glm-5.3-flash"}
 _REOPENING_TAGS = _GLM | {"deepseek-v4"}
+# Inkling 2 declines a truncated turn, as Thinking Machines' own renderer does.
+_NO_TRUNCATED_BRIDGE = {"inkling-2"}
 
 
 @lru_cache(None)
@@ -66,6 +65,13 @@ def _thinking_stream(name, tok, renderer):
             _encode(tok, "<|content_thinking|>unfinished reasoning"),
             _encode(tok, "<|end_message|><|message_model|><|content_text|>Answer"),
         )
+    if name == "inkling-2":
+        # There is no generation prompt; the model samples its first role tag.
+        return (
+            prompt,
+            _encode(tok, "<|message_model|><|content_thinking|>unfinished reasoning"),
+            _encode(tok, "<|end_message|><|message_model|><|content_text|>Answer"),
+        )
     if name == "hy3":
         return (
             prompt,
@@ -107,7 +113,9 @@ def test_every_reasoning_renderer_preserves_unfinished_reasoning(name, stop):
     assert completed.content == "Answer"
 
 
-@pytest.mark.parametrize("name", sorted(set(_CASES) - {"llama-3", "default"}))
+@pytest.mark.parametrize(
+    "name", sorted(set(_CASES) - {"llama-3", "default"} - _NO_TRUNCATED_BRIDGE)
+)
 def test_every_reasoning_bridge_preserves_prefix_or_refuses_sampled_stop(name):
     tok, renderer = _renderer(name)
     prompt, incomplete, _ = _thinking_stream(name, tok, renderer)
@@ -202,6 +210,7 @@ _TOOL_CALLS = {
     "kimi-k2.5": _KIMI_CALL,
     "gemma4": "<|tool_call>call:danger{}<tool_call|>",
     "inkling": '<|content_invoke_tool_json|>{"name": "danger", "args": {}}<|end_message|>',
+    "inkling-2": '<|content_invoke_tool_json|>{"name": "danger", "args": {}}<|end_message|>',
 }
 _STRICT_TOOL_OPENERS = {
     "deepseek-r1",
@@ -258,7 +267,7 @@ def test_tool_opener_ends_unclosed_reasoning(name, stop):
 
 
 @pytest.mark.parametrize(
-    "name", sorted(set(_TOOL_CALLS) - {"inkling"} - _REOPENING_TAGS)
+    "name", sorted(set(_TOOL_CALLS) - {"inkling", "inkling-2"} - _REOPENING_TAGS)
 )
 def test_explicit_reasoning_close_outranks_earlier_tool_opener(name):
     # Inkling closes thinking and tool segments with the same <|end_message|>.
@@ -297,6 +306,9 @@ def test_bridge_extends_tool_call_that_ended_reasoning(name, truncated):
     bridge = renderer.bridge_to_next_turn(
         prompt, sampled, [{"role": "user", "content": "Next question."}]
     )
+    if truncated and name in _NO_TRUNCATED_BRIDGE:
+        assert bridge is None
+        return
     assert bridge is not None
     prefix_len = len(prompt) + len(sampled)
     assert bridge.token_ids[:prefix_len] == prompt + sampled
@@ -304,6 +316,7 @@ def test_bridge_extends_tool_call_that_ended_reasoning(name, truncated):
     close_ids = {
         "gemma4": lambda: [renderer._channel_end],
         "inkling": lambda: [renderer._end_message],
+        "inkling-2": lambda: [renderer._end_message],
     }.get(name, lambda: _encode(tok, "</think>"))()
     assert bridge.token_ids[prefix_len : prefix_len + len(close_ids)] != close_ids
 
@@ -438,6 +451,10 @@ def test_reasoning_markers_override_generation_mode(name, enabled, origin, endin
             "<|message_model|><|content_thinking|>",
             "<|end_message|><|message_model|><|content_text|>",
         ),
+        "inkling-2": (
+            "<|message_model|><|content_thinking|>",
+            "<|end_message|><|message_model|><|content_text|>",
+        ),
         "hy3": ("<think:opensource>", "</think:opensource>"),
         "muse-glimmer": (
             "<|start|>assistant to=self<|message|>",
@@ -474,7 +491,7 @@ def test_reasoning_markers_override_generation_mode(name, enabled, origin, endin
     "name",
     sorted(
         set(_CASES)
-        - {"llama-3", "gpt-oss", "gemma4", "inkling", "default"}
+        - {"llama-3", "gpt-oss", "gemma4", "inkling", "inkling-2", "default"}
         - _REOPENING_TAGS
     ),
 )

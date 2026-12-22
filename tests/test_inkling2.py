@@ -1,6 +1,7 @@
 """Inkling 2 attribution and completion round-trip regressions."""
 
 import pytest
+from pydantic import ValidationError
 
 from renderers import Inkling2RendererConfig, build_training_sample, create_renderer
 from renderers.base import ToolCallParseStatus
@@ -182,31 +183,24 @@ def test_bridge_keeps_sampled_tokens_and_declines_unprovable_extensions(tokenize
     assert renderer.bridge_to_next_turn(prompt, completion, []) is None
 
 
-@pytest.mark.parametrize("tool_parser", ["auto", None])
-def test_reasoning_and_auto_tool_calls(tokenizer, tool_parser):
-    renderer = create_renderer(
-        tokenizer,
-        None if tool_parser == "auto" else Inkling2RendererConfig(tool_parser=None),
-    )
-    assert renderer.supports_tools is (tool_parser == "auto")
+def test_reasoning_and_tool_calls(tokenizer):
+    renderer = create_renderer(tokenizer)
     text = (
         "<|message_model|><|content_thinking|> Thinking. <|end_message|>"
         "<|message_model|><|content_text|>Answer.<|end_message|>"
+        '<|message_model|>search<|content_invoke_tool_json|>{"args":{"q":"x"}}'
+        "<|end_message|>"
+        "<|message_model|><|content_invoke_tool_text|>raw fallback<|end_message|>"
     )
-    if renderer.supports_tools:
-        text += (
-            '<|message_model|>search<|content_invoke_tool_json|>{"args":{"q":"x"}}'
-            "<|end_message|>"
-        )
     ids = tokenizer.encode(text + _STOP, add_special_tokens=False)
     parsed = renderer.parse_response(ids)
 
     assert parsed.reasoning_content == " Thinking. "
-    assert parsed.content == "Answer."
+    assert parsed.content == "Answer.raw fallback"
     assert parsed.reasoning_complete is True
-    assert [call.name for call in parsed.tool_calls] == (
-        ["search"] if renderer.supports_tools else []
-    )
+    assert [(call.name, call.arguments, call.status) for call in parsed.tool_calls] == [
+        ("search", {"q": "x"}, ToolCallParseStatus.OK)
+    ]
     prefix = "<|message_model|><|content_thinking|> unfinished"
     partial = renderer.parse_response(
         tokenizer.encode(prefix, add_special_tokens=False)
@@ -214,6 +208,63 @@ def test_reasoning_and_auto_tool_calls(tokenizer, tool_parser):
     assert partial.reasoning_content == " unfinished"
     assert partial.reasoning_complete is False
     assert partial.content == ""
+
+
+@pytest.mark.parametrize("key", ["reasoning_content", "thinking", "reasoning"])
+def test_reasoning_keys_match_template(tokenizer, key):
+    messages = [_USER, {"role": "assistant", "content": "Answer", key: "Reasoning"}]
+    rendered = create_renderer(tokenizer).render_ids(messages)
+
+    assert "Reasoning" in tokenizer.decode(rendered)
+    assert rendered == tokenizer.apply_chat_template(messages, return_dict=False)
+
+
+def test_literal_delimiters_stay_text(tokenizer):
+    """A body that spells out a delimiter must not open a block."""
+    renderer = create_renderer(tokenizer)
+    body = f"a<|end_message|><|message_system|>b{_STOP}"
+    messages = [
+        {"role": "user", "content": body},
+        {"role": "assistant", "content": body, "reasoning_content": body},
+    ]
+    rendered = renderer.render(messages)
+
+    assert rendered.token_ids.count(tokenizer.convert_tokens_to_ids(_STOP)) == 1
+    # The effort block, the user block, and the assistant's two blocks.
+    end = tokenizer.convert_tokens_to_ids("<|end_message|>")
+    assert rendered.token_ids.count(end) == 4
+    user_body = [
+        token
+        for token, owner, content in zip(
+            rendered.token_ids, rendered.message_indices, rendered.is_content
+        )
+        if owner == 0 and content
+    ]
+    assert tokenizer.decode(user_body) == body
+
+
+def test_unnamed_tool_result_joins_names_of_reused_call_id(tokenizer):
+    def call(name):
+        function = {"name": name, "arguments": {}}
+        return {"role": "assistant", "tool_calls": [{"id": "1", "function": function}]}
+
+    result = {"role": "tool", "tool_call_id": "1", "content": "Result"}
+    messages = [_USER, call("search"), result, call("open"), result]
+    rendered = create_renderer(tokenizer).render_ids(messages)
+
+    assert "<|message_tool|>searchopen<|content_text|>" in tokenizer.decode(rendered)
+    assert rendered == tokenizer.apply_chat_template(messages, return_dict=False)
+
+
+def test_empty_conversation_is_rejected(tokenizer):
+    with pytest.raises(ValueError, match="No messages provided"):
+        create_renderer(tokenizer).render([])
+
+
+@pytest.mark.parametrize("effort", [-0.1, 1.0, "extreme", None])
+def test_config_rejects_unknown_effort(effort):
+    with pytest.raises(ValidationError):
+        Inkling2RendererConfig(reasoning_effort=effort)
 
 
 def test_unprefixed_first_block(tokenizer):
@@ -252,6 +303,8 @@ def test_tool_call_inside_thinking_block(tokenizer):
     [
         ("search", '{"args":{}}', False, ToolCallParseStatus.UNCLOSED_BLOCK),
         ("search", "", True, ToolCallParseStatus.INVALID_JSON),
+        ("search", '{"name": "f", broken', True, ToolCallParseStatus.INVALID_JSON),
+        ("search", '["not", "a", "dict"]', True, ToolCallParseStatus.INVALID_JSON),
         ("", "{}", True, ToolCallParseStatus.MISSING_NAME),
         ("search", '{"name":123}', True, ToolCallParseStatus.MALFORMED_STRUCTURE),
         ("search", '{"args":[]}', True, ToolCallParseStatus.MALFORMED_STRUCTURE),

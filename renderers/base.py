@@ -50,10 +50,9 @@ class ThinkingPart(TypedDict):
 class ImagePart(TypedDict, total=False):
     """An image attached to a message.
 
-    Accepts several source shapes so callers can pass whatever they have
-    on hand — a pre-loaded PIL Image, a filesystem path, a URL, or the
-    OpenAI ``image_url`` content part verbatim. The renderer resolves
-    these to a PIL Image at render time.
+    Renderers don't open it, so any source works for them: a PIL image, a
+    path, a URL, or OpenAI's ``image_url`` part. ``renderers.client.generate``
+    needs a URL, which can be a ``data:`` URL.
     """
 
     type: Literal["image", "image_url"]
@@ -64,11 +63,7 @@ class ImagePart(TypedDict, total=False):
 
 
 class VideoPart(TypedDict, total=False):
-    """A video attached to a message.
-
-    Mirrors :class:`ImagePart`; the renderer turns frames into the
-    model's video placeholder sequence at render time.
-    """
+    """A video attached to a message, like :class:`ImagePart`."""
 
     type: Literal["video", "video_url"]
     video: Any
@@ -206,43 +201,9 @@ def extract_message_tool_names(messages: list[Message]) -> list[str | None]:
 # ---------------------------------------------------------------------------
 
 
-@dataclass
-class PlaceholderRange:
-    """Where a single multimodal item's placeholder tokens sit in the stream.
-
-    ``offset`` is the 0-based index into ``RenderedTokens.token_ids`` of the
-    first placeholder token; ``length`` is the count of consecutive
-    placeholder tokens. Wraps the vLLM-style ``mm_placeholders`` shape
-    without depending on vLLM types.
-    """
-
-    offset: int
-    length: int
-
-
-@dataclass
-class MultiModalData:
-    """Multimodal sidecar produced alongside the token stream.
-
-    Renderer output is framework-agnostic: ``mm_items[modality][i]`` is a
-    plain ``dict`` mirroring the per-item output of a HuggingFace processor
-    (e.g. ``{"pixel_values": Tensor, "image_grid_thw": Tensor}`` for
-    Qwen3-VL images). Translation to engine-specific wire formats — vLLM's
-    ``MultiModalKwargsItem``, SGLang's payload, etc. — happens in the
-    inference glue layer (see ``renderers.client``).
-    """
-
-    mm_hashes: dict[str, list[str]] = field(default_factory=dict)
-    mm_placeholders: dict[str, list[PlaceholderRange]] = field(default_factory=dict)
-    mm_items: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-
-    def is_empty(self) -> bool:
-        return not (self.mm_hashes or self.mm_placeholders or self.mm_items)
-
-
 @dataclass(frozen=True)
 class MediaPlaceholder:
-    """An image, audio clip or video in a render with ``process_multimodal=False``.
+    """An image, audio clip or video in a render.
 
     ``offset`` is the index of the one token that stands for it. The inference
     engine replaces that token with as many as the media needs. ``part`` is the
@@ -336,13 +297,8 @@ class RenderedTokens:
     ``message_tool_names`` (``[]``) means the renderer doesn't
     provide the signal.
 
-    ``multi_modal_data`` is populated by multimodal renderers (e.g.
-    ``Qwen3VLRenderer``) when image / video content parts are present;
-    text-only renderers leave it as ``None``.
-
-    ``media`` lists the images and audio clips in prompt order when rendering
-    with ``process_multimodal=False``. After a bridge it has only those of the
-    new messages.
+    ``media`` lists the images, audio clips and videos in prompt order. After a
+    bridge it has only those of the new messages.
     """
 
     token_ids: list[int] = field(default_factory=list)
@@ -351,7 +307,6 @@ class RenderedTokens:
     is_content: list[bool] = field(default_factory=list)
     message_roles: list[str] = field(default_factory=list)
     message_tool_names: list[str | None] = field(default_factory=list)
-    multi_modal_data: "MultiModalData | None" = None
     media: list[MediaPlaceholder] = field(default_factory=list)
 
     def tokens_per_message(
@@ -878,14 +833,6 @@ class Renderer(Protocol):
           ``is_content`` for full-conversation body masks; the bridge
           output covers only the *new* tokens this turn adds.
 
-        Text-only renderers return :class:`RenderedTokens` with
-        ``multi_modal_data=None``. Multimodal renderers (see
-        :class:`MultimodalRenderer`) populate ``multi_modal_data`` so
-        the caller can recover placeholder offsets + per-item processed
-        tensors for the new full prompt; they also accept a
-        ``previous_multi_modal_data`` kwarg via the
-        :class:`MultimodalRenderer` Protocol override.
-
         Return ``None`` whenever the renderer can't prove that contract
         holds — the caller falls back to a full re-render. In particular,
         bridges refuse assistant messages in ``new_messages`` (those would
@@ -901,47 +848,19 @@ class Renderer(Protocol):
 
 @runtime_checkable
 class MultimodalRenderer(Renderer, Protocol):
-    """A :class:`Renderer` that supports multimodal inputs (images, video).
+    """A :class:`Renderer` for a model that takes images.
 
-    Concrete classes (``Qwen3VLRenderer``, ``Qwen35Renderer``,
-    ``Qwen36Renderer``, ``Qwen38Renderer``, ``KimiK25Renderer``) implement
-    this Protocol structurally — no explicit inheritance required.
-    Callers that need to drive vLLM's ``multi_modal_data`` features field or
-    carry images forward across turns should dispatch on ``isinstance(r,
-    MultimodalRenderer)`` and use the extended ``bridge_to_next_turn``
-    signature below.
+    Renders one token per image, audio clip or video and lists them in
+    :attr:`RenderedTokens.media`. The inference engine or the trainer processes
+    the media and puts as many tokens there as the model needs.
     """
 
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
-        """Map from special-token IDs to per-token modality markers.
+        """The tokens that stand for media: 1 for an image, 2 for a video.
 
-        Convention: ``1`` = image placeholder (e.g. ``<|image_pad|>``),
-        ``2`` = video placeholder (e.g. ``<|video_pad|>``). The
-        orchestrator stamps these onto each rendered token to drive
-        the trainer's vision-encoder slicing logic.
-        """
-        ...
-
-    def bridge_to_next_turn(
-        self,
-        previous_prompt_ids: list[int],
-        previous_completion_ids: list[int],
-        new_messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        previous_multi_modal_data: "MultiModalData | None" = None,
-    ) -> "RenderedTokens | None":
-        """Same contract as :meth:`Renderer.bridge_to_next_turn`, plus:
-
-        - accepts ``previous_multi_modal_data`` so prior-turn images
-          carry forward into the new prompt's ``mm_placeholders``;
-          without this, vLLM sees placeholder counts that don't match
-          the combined token sequence and silently falls back to
-          hash-cache lookup (or errors)
-        - returns :class:`RenderedTokens` (not ``list[int]``) so the
-          caller can recover the placeholder offsets + per-item
-          processed tensors for the new full prompt
+        Contains the tokens that the engine adds, too. prime-rl passes these
+        types to the model as ``mm_token_type_ids``.
         """
         ...
 
@@ -1127,8 +1046,8 @@ MODEL_RENDERER_MAP: dict[str, str] = {
     "openai/gpt-oss-120b": "gpt-oss",
     # Muse Glimmer (ATEM channel format; images as one <|patch|> each).
     "meta-models/Muse-Glimmer-30B": "muse-glimmer",
-    # Thinking Machines Inkling checkpoints share byte-identical tokenizer,
-    # chat-template, and processor assets (vision + audio; transformers >= 5.14).
+    # Thinking Machines Inkling checkpoints share byte-identical tokenizer and
+    # chat-template assets.
     "thinkingmachines/Inkling": "inkling",
     "thinkingmachines/Inkling-Small": "inkling",
     "thinkingmachines/Inkling-2-Small": "inkling-2",
@@ -1144,15 +1063,8 @@ MODEL_RENDERER_MAP: dict[str, str] = {
 }
 
 
-# Per-model declaration of supported non-text modalities. Drives the
-# multimodal parity test matrix in ``tests/test_multimodal.py`` — each
-# ``(model, modality)`` pair gets a parity test against
-# ``processor.apply_chat_template`` + ``processor(...)``. Add a model
-# here when its renderer supports a new modality; the test matrix
-# picks it up automatically.
-#
-# Modality values: ``"image"``, ``"video"``, ``"audio"``. Text is implicit
-# (every model supports it), so it doesn't appear in the set.
+# What each model takes besides text: ``"image"`` or ``"audio"``. The tests in
+# ``tests/test_multimodal.py`` compare every model here with its chat template.
 MULTIMODAL_MODELS: dict[str, set[str]] = {
     "nvidia/NVIDIA-Nemotron-3.5-Super-EA-09112026": {"image"},
     "Qwen/Qwen3-VL-4B-Instruct": {"image"},
@@ -1162,9 +1074,6 @@ MULTIMODAL_MODELS: dict[str, set[str]] = {
     "google/gemma-4-E4B-it": {"image"},
     "google/gemma-4-26B-A4B-it": {"image"},
     "google/gemma-4-31B-it": {"image"},
-    # Qwen3.5 is itself a VLM family (HF tag ``image-text-to-text``,
-    # processor class ``Qwen3VLProcessor``) — same vision tokens and
-    # image-processor as Qwen3-VL, with a different tool-call format.
     "Qwen/Qwen3.5-0.8B": {"image"},
     "Qwen/Qwen3.5-2B": {"image"},
     "Qwen/Qwen3.5-4B": {"image"},
@@ -1172,26 +1081,18 @@ MULTIMODAL_MODELS: dict[str, set[str]] = {
     "Qwen/Qwen3.5-35B-A3B": {"image"},
     "Qwen/Qwen3.5-122B-A10B": {"image"},
     "Qwen/Qwen3.5-397B-A17B": {"image"},
-    # Qwen3.6 extends Qwen3.5's chat template; same VL bits, only
-    # tool-call argument serialization differs.
     "Qwen/Qwen3.6-35B-A3B": {"image"},
-    # Qwen3.8 adds reasoning-effort control and preserves thinking by default.
     "Qwen/Qwen3.8-27B": {"image"},
     "Qwen/Qwen3.8-Flash-Next": {"image"},
-    # Qwen4 ships Qwen4VLProcessor / Qwen2VLImageProcessorFast.
     "Qwen/Qwen4-35B-A3B": {"image"},
     "Qwen/Qwen4-35B-A3B-FP8": {"image"},
-    # Kimi K2.5 / K2.6 are unified VLMs (HF tag ``image-text-to-text``)
-    # with custom processor (``KimiK25Processor`` + ``KimiK25VisionProcessor``).
-    # Vision wrap is different from Qwen-VL:
-    # ``<|media_begin|>image<|media_content|><|media_pad|><|media_end|>`` —
-    # only ONE ``<|media_pad|>`` per image in ``input_ids``; per-patch
-    # expansion happens internally in the model from ``pixel_values`` /
-    # ``grid_thws``.
     "moonshotai/Kimi-K2.5": {"image"},
     "moonshotai/Kimi-K2.6": {"image"},
     "thinkingmachines/Inkling": {"image", "audio"},
     "thinkingmachines/Inkling-Small": {"image", "audio"},
+    "zai-org/GLM-5.3-Flash": {"image"},
+    "zai-org/GLM-5.3-Flash-BF16": {"image"},
+    "meta-models/Muse-Glimmer-30B": {"image"},
 }
 
 
@@ -1701,43 +1602,17 @@ def _resolve_auto_config(
 # ---------------------------------------------------------------------------
 
 
-# Match prime-rl's multimodal token type convention: 0=text, 1=image, 2=video.
-_MM_TYPE_ID: dict[str, int] = {"image": 1, "video": 2}
-
-
 @dataclass(frozen=True)
 class RenderedTrainingSample:
     """Output of :func:`build_training_sample`.
 
-    ``token_ids`` and ``loss_mask`` are always populated. ``multi_modal_data``
-    and ``mm_token_type_ids`` are populated only when a multimodal renderer
-    actually emitted media (both ``None`` for text-only renderers and for
-    text-only samples through a VLM renderer), so the text path is unchanged.
-    ``media`` replaces both with ``process_multimodal=False``, see
-    :class:`RenderedTokens`.
+    ``media`` lists the images, audio clips and videos. Each one is a single
+    token that the caller has to expand, see :class:`RenderedTokens`.
     """
 
     token_ids: list[int]
     loss_mask: list[bool]
-    multi_modal_data: "MultiModalData | None" = None
-    mm_token_type_ids: list[int] | None = None
     media: list[MediaPlaceholder] = field(default_factory=list)
-
-
-def _build_mm_token_type_ids(
-    mm_placeholders: dict[str, list[PlaceholderRange]], length: int
-) -> list[int]:
-    """Per-token modality flags (0=text, 1=image, 2=video) from placeholder ranges."""
-    ids = [0] * length
-    for modality, ranges in mm_placeholders.items():
-        type_id = _MM_TYPE_ID.get(modality, 0)
-        if type_id == 0:
-            continue
-        for r in ranges:
-            end = min(r.offset + r.length, length)
-            for i in range(r.offset, end):
-                ids[i] = type_id
-    return ids
 
 
 def build_training_sample(
@@ -1749,13 +1624,8 @@ def build_training_sample(
     content_sft_roles: "set[str] | frozenset[str] | None" = None,
     ensure_final_stop: bool = False,
     message_loss_mask: list[bool | int] | None = None,
-    process_multimodal: bool = True,
 ) -> RenderedTrainingSample:
     """Build a :class:`RenderedTrainingSample` for supervised training.
-
-    Returns ``token_ids`` + ``loss_mask`` (always), plus ``multi_modal_data``
-    and ``mm_token_type_ids`` when the renderer emitted media (``None`` for
-    text — the text token_ids/loss_mask are byte-identical to before).
 
     Single render() call + message_indices → per-token mask.
     Replaces build_incremental_token_mask (O(N) renders → O(1)).
@@ -1822,9 +1692,6 @@ def build_training_sample(
     emits them at the next message boundary. A synthesized final stop
     follows the final message's selection. Token ids are unaffected.
     ``None`` preserves the existing mask.
-
-    With ``process_multimodal=False``, images aren't processed: each one is a
-    single token, listed in ``media``, that the caller has to expand.
     """
     if message_loss_mask is not None:
         if len(message_loss_mask) != len(messages):
@@ -1836,15 +1703,7 @@ def build_training_sample(
             raise ValueError(
                 "message_loss_mask entries must be booleans or integers 0/1"
             )
-    # Text-only renderers have no such option, and nothing to process.
-    raw_media = not process_multimodal and is_multimodal(renderer)
-    if raw_media and not getattr(renderer, "supports_process_multimodal", False):
-        raise NotImplementedError(
-            f"{type(renderer).__name__} does not support process_multimodal=False"
-        )
-    rendered = renderer.render(
-        messages, tools=tools, **({"process_multimodal": False} if raw_media else {})
-    )
+    rendered = renderer.render(messages, tools=tools)
     has_sampled_info = len(rendered.sampled_mask) == len(rendered.token_ids)
     has_content_info = len(rendered.is_content) == len(rendered.token_ids)
     body_roles: "frozenset[str]"
@@ -1919,23 +1778,8 @@ def build_training_sample(
                 loss_mask[k] and msg_idx >= 0 and bool(message_loss_mask[msg_idx])
             )
 
-    # Surface the multimodal payload for VLM renderers. ``None`` for text
-    # renderers and for text-only samples (empty media) so downstream
-    # ``multi_modal_data is not None`` is a reliable "has media" check.
-    mm = rendered.multi_modal_data
-    if mm is not None and mm.is_empty():
-        mm = None
-    mm_token_type_ids = (
-        _build_mm_token_type_ids(mm.mm_placeholders, len(token_ids))
-        if mm is not None and mm.mm_placeholders
-        else None
-    )
     return RenderedTrainingSample(
-        token_ids=token_ids,
-        loss_mask=loss_mask,
-        multi_modal_data=mm,
-        mm_token_type_ids=mm_token_type_ids,
-        media=rendered.media,
+        token_ids=token_ids, loss_mask=loss_mask, media=rendered.media
     )
 
 
@@ -2315,11 +2159,6 @@ def build_trajectory_step(
 
     ``completion_mask`` is ``True`` on the tokens the model samples. Tool
     results and turn separators between them are ``False``.
-
-    For multimodal renderers, attaches ``multi_modal_data`` keyed on the
-    full message sequence (assistant text doesn't carry placeholders, so
-    the full-render's mm sidecar covers every image up to and including
-    the completion).
     """
     has_completion = len(completion_messages) > 0
     prompt_ids = renderer.render_ids(
@@ -2338,7 +2177,7 @@ def build_trajectory_step(
             for i in full_rendered.message_indices[split_idx:]
         ]
 
-    out: dict[str, Any] = {
+    return {
         "prompt_ids": full_ids[:split_idx],
         "prompt_mask": [False] * split_idx,
         "completion_ids": completion_ids,
@@ -2347,9 +2186,3 @@ def build_trajectory_step(
         "routed_experts": None,
         "sampler_support": None,
     }
-    if (
-        full_rendered.multi_modal_data is not None
-        and not full_rendered.multi_modal_data.is_empty()
-    ):
-        out["multi_modal_data"] = full_rendered.multi_modal_data
-    return out

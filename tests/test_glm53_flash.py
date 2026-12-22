@@ -2,10 +2,7 @@
 
 GLM-5.3 Flash shares GLM-5.3's text template (covered by the shared parity
 barrage) and adds images: each image part of a system, user or tool message
-renders as ``<|begin_of_image|><|image|><|end_of_image|>``. The renderer emits
-the logical prompt (``process_multimodal=False``, one ``<|image|>`` per image)
-and leaves expansion to the inference engine, so these tests compare against
-the template's untokenized output rather than the processor's expanded ids.
+renders as ``<|begin_of_image|><|image|><|end_of_image|>``.
 """
 
 from __future__ import annotations
@@ -63,9 +60,7 @@ def _reference(messages, *, tools=None, model=MODEL) -> list[int]:
 
 def _render(messages, *, tools=None):
     _, renderer = _load()
-    return renderer.render(
-        messages, tools=tools, add_generation_prompt=True, process_multimodal=False
-    )
+    return renderer.render(messages, tools=tools, add_generation_prompt=True)
 
 
 def _token(text: str) -> int:
@@ -152,7 +147,7 @@ def test_one_image_placeholder_per_image():
         [{"role": "user", "content": [IMAGE, {"type": "text", "text": "x"}, IMAGE]}]
     )
     assert rendered.token_ids.count(_token("<|image|>")) == 2
-    assert rendered.multi_modal_data is None
+    assert [m.part for m in rendered.media] == [IMAGE, IMAGE]
 
 
 def test_image_attribution():
@@ -197,7 +192,6 @@ def test_bridge_tool_response_image_matches_full_render():
         completion_ids,
         messages[2:],
         tools=TOOLS,
-        process_multimodal=False,
     )
 
     assert bridged is not None
@@ -221,29 +215,10 @@ def test_bridge_user_image_matches_full_render():
     user = full_ids.index(_token("<|user|>"), len(prompt_ids))
     completion_ids = full_ids[len(prompt_ids) : user + 1]
 
-    bridged = renderer.bridge_to_next_turn(
-        prompt_ids, completion_ids, messages[2:], process_multimodal=False
-    )
+    bridged = renderer.bridge_to_next_turn(prompt_ids, completion_ids, messages[2:])
 
     assert bridged is not None
     assert bridged.token_ids == full_ids
-
-
-def test_text_only_renders_with_default_process_multimodal():
-    _, renderer = _load()
-    messages = [{"role": "user", "content": "Hi"}]
-    assert renderer.render(
-        messages, add_generation_prompt=True
-    ).token_ids == _reference(messages)
-
-
-def test_images_require_logical_prompt():
-    _, renderer = _load()
-    messages = [{"role": "user", "content": [IMAGE]}]
-    with pytest.raises(NotImplementedError, match="process_multimodal=False"):
-        renderer.render(messages, add_generation_prompt=True)
-    with pytest.raises(NotImplementedError, match="process_multimodal=False"):
-        renderer.bridge_to_next_turn([], [], messages)
 
 
 @pytest.mark.parametrize(
@@ -261,19 +236,16 @@ def test_video_and_audio_are_rejected(part, role):
     with pytest.raises(NotImplementedError, match=part["type"]):
         _render(messages)
     with pytest.raises(NotImplementedError, match=part["type"]):
-        renderer.bridge_to_next_turn([], [], messages, process_multimodal=False)
+        renderer.bridge_to_next_turn([], [], messages)
 
 
-@pytest.mark.parametrize("process_multimodal", [False, True])
-def test_assistant_images_are_rejected(process_multimodal):
+def test_assistant_images_are_rejected():
     _, renderer = _load()
     messages = [{"role": "assistant", "content": [IMAGE]}]
     with pytest.raises(NotImplementedError, match="images in 'assistant' messages"):
-        renderer.render(messages, process_multimodal=process_multimodal)
+        renderer.render(messages)
     with pytest.raises(NotImplementedError, match="images in 'assistant' messages"):
-        renderer.bridge_to_next_turn(
-            [], [], messages, process_multimodal=process_multimodal
-        )
+        renderer.bridge_to_next_turn([], [], messages)
 
 
 def _parallel_image_results(layout="separate"):
@@ -331,7 +303,6 @@ def test_bridge_declines_parallel_image_results(layout):
             completion_ids,
             messages[2:],
             tools=TOOLS,
-            process_multimodal=False,
         )
         is None
     )
@@ -356,7 +327,6 @@ async def test_generate_keeps_parallel_images_in_prompt_order(prompt_source, lay
             completion,
             new_messages,
             tools=TOOLS,
-            process_multimodal=False,
         )
         assert bridged is not None
         prompt_ids = bridged.token_ids
@@ -397,7 +367,6 @@ async def test_generate_keeps_parallel_images_in_prompt_order(prompt_source, lay
             messages=messages,
             tools=TOOLS,
             prompt_ids=prompt_ids,
-            process_multimodal=False,
         )
 
     assert requests[0]["token_ids"] == _reference(messages, tools=TOOLS)
@@ -446,7 +415,6 @@ async def test_generate_rejects_assistant_media_before_http(part, prebuilt):
                 model=MODEL,
                 messages=messages,
                 prompt_ids=[1, 2, 3] if prebuilt else None,
-                process_multimodal=False,
             )
     assert requests == []
 
@@ -513,10 +481,7 @@ def test_structured_tool_outputs_match_template(model, layout, case):
             messages[3]["tool_call_id"] = entries[2]["tool_call_id"]
         second_owner = 3
     original = deepcopy(messages)
-    kwargs = {"process_multimodal": False} if model == MODEL else {}
-    rendered = renderer.render(
-        messages, tools=TOOLS, add_generation_prompt=True, **kwargs
-    )
+    rendered = renderer.render(messages, tools=TOOLS, add_generation_prompt=True)
     assert rendered.token_ids == _reference(messages, tools=TOOLS, model=model)
     assert rendered.token_ids.count(_token("<tool_response>")) == 3
     for owner, text in [(2, "FIRST_SENTINEL λ"), (second_owner, "SECOND_SENTINEL")]:
@@ -533,12 +498,12 @@ def test_structured_tool_outputs_match_template(model, layout, case):
     assert rendered.sampled_mask[observation]
     assert messages == original
     prompt_ids = renderer.render(
-        messages[:1], tools=TOOLS, add_generation_prompt=True, **kwargs
+        messages[:1], tools=TOOLS, add_generation_prompt=True
     ).token_ids
     completion_ids = rendered.token_ids[len(prompt_ids) : observation + 1]
     assert (
         renderer.bridge_to_next_turn(
-            prompt_ids, completion_ids, messages[2:], tools=TOOLS, **kwargs
+            prompt_ids, completion_ids, messages[2:], tools=TOOLS
         )
         is None
     )
@@ -549,9 +514,8 @@ def test_structured_tool_outputs_match_template(model, layout, case):
 def test_structured_scalar_outputs_match_template(model, output):
     _, renderer = _load(model)
     messages = _tool_turn([{"id": "call_0", "output": output}])
-    kwargs = {"process_multimodal": False} if model == MODEL else {}
     assert renderer.render(
-        messages, tools=TOOLS, add_generation_prompt=True, **kwargs
+        messages, tools=TOOLS, add_generation_prompt=True
     ).token_ids == _reference(messages, tools=TOOLS, model=model)
 
 
@@ -577,10 +541,7 @@ def test_tool_reference_outputs_match_template(model, bundled, enveloped):
     )
     refs = [{"type": "tool_reference", "name": "screenshot"}]
     messages = _tool_turn([{"id": "call_0", "output": refs}] if bundled else refs)
-    kwargs = {"process_multimodal": False} if model == MODEL else {}
-    rendered = renderer.render(
-        messages, tools=tools, add_generation_prompt=True, **kwargs
-    )
+    rendered = renderer.render(messages, tools=tools, add_generation_prompt=True)
     assert rendered.token_ids == _reference(messages, tools=tools, model=model)
     assert not any(
         sampled or content
@@ -591,7 +552,7 @@ def test_tool_reference_outputs_match_template(model, bundled, enveloped):
     )
     if not bundled:
         prompt = renderer.render(
-            messages[:1], tools=tools, add_generation_prompt=True, **kwargs
+            messages[:1], tools=tools, add_generation_prompt=True
         ).token_ids
         stop = rendered.token_ids.index(tok.convert_tokens_to_ids("<|observation|>"))
         bridged = renderer.bridge_to_next_turn(
@@ -599,7 +560,6 @@ def test_tool_reference_outputs_match_template(model, bundled, enveloped):
             rendered.token_ids[len(prompt) : stop + 1],
             messages[2:],
             tools=tools,
-            **kwargs,
         )
         assert bridged is not None
         assert bridged.token_ids == rendered.token_ids
@@ -608,7 +568,6 @@ def test_tool_reference_outputs_match_template(model, bundled, enveloped):
 @pytest.mark.parametrize(
     "part",
     [
-        IMAGE,
         {"type": "video_url", "video_url": {"url": "https://example.com/a.mp4"}},
         {"type": "input_audio", "input_audio": {"data": "", "format": "wav"}},
     ],
@@ -616,14 +575,10 @@ def test_tool_reference_outputs_match_template(model, bundled, enveloped):
 def test_nested_media_validation(part):
     _, renderer = _load()
     messages = _tool_turn([{"id": "call_0", "output": [part]}])
-    if part == IMAGE:
-        with pytest.raises(NotImplementedError, match="process_multimodal=False"):
-            renderer.render(messages)
-    else:
-        with pytest.raises(NotImplementedError, match=part["type"]):
-            _render(messages)
-        with pytest.raises(NotImplementedError, match=part["type"]):
-            renderer.bridge_to_next_turn([], [], messages[2:], process_multimodal=False)
+    with pytest.raises(NotImplementedError, match=part["type"]):
+        _render(messages)
+    with pytest.raises(NotImplementedError, match=part["type"]):
+        renderer.bridge_to_next_turn([], [], messages[2:])
 
 
 def _parallel_text_results(result_ids):

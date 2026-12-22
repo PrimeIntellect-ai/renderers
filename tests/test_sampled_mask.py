@@ -205,7 +205,7 @@ def test_qwen4_never_samples_media():
         {"role": "assistant", "content": [image, {"type": "text", "text": "ans"}]},
     ]
     tokenizer = load_test_tokenizer("Qwen/Qwen4-35B-A3B")
-    rendered = create_renderer(tokenizer).render(messages, process_multimodal=False)
+    rendered = create_renderer(tokenizer).render(messages)
     pad = tokenizer.convert_tokens_to_ids("<|image_pad|>")
     k = rendered.token_ids.index(pad)
     assert not any(rendered.sampled_mask[k - 1 : k + 2])

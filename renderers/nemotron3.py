@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
-from pathlib import Path
 from typing import Any
 
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
@@ -24,13 +23,10 @@ from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 from renderers.base import (
     MediaPlaceholder,
     Message,
-    MultiModalData,
     ParsedResponse,
-    PlaceholderRange,
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    _require_transformers,
     load_json,
     message_reasoning,
     reject_assistant_in_extension,
@@ -45,12 +41,7 @@ from renderers.configs import (
     Nemotron35RendererConfig,
 )
 from renderers.parsing import parse_qwen35
-from renderers.qwen3_vl import (
-    _image_hash,
-    _image_source,
-    _is_image_part,
-    _load_pil_image,
-)
+from renderers.qwen3_vl import _is_image_part
 from renderers.stream import TokenRenderer, TokenStream
 
 # ---------------------------------------------------------------------------
@@ -778,54 +769,18 @@ class Nemotron35Renderer(Nemotron3Renderer):
 
     _config_cls = Nemotron35RendererConfig
     _ultra = True
-    supports_process_multimodal = True
-    supports_multimodal_bridge = False
-
-    _processor_model_prefix = "nvidia/NVIDIA-Nemotron-3.5"
 
     def __init__(
         self,
         tokenizer: Tokenizer,
         config: Nemotron35RendererConfig | None = None,
-        *,
-        processor: Any = None,
     ):
         super().__init__(tokenizer, config)
-        self._processor = processor
         self._image = self._try_token_id("<image>")
 
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
         return {self._image: 1} if self._image is not None else {}
-
-    def _image_token_id(self) -> int:
-        if self._image is None:
-            raise RuntimeError("This Nemotron 3.5 tokenizer has no <image> token.")
-        return self._image
-
-    def _get_processor(self):
-        if self._processor is not None:
-            return self._processor
-        name = getattr(self._tokenizer, "name_or_path", None)
-        if not name:
-            raise RuntimeError(
-                "Nemotron35Renderer needs a processor for image content."
-            )
-        if Path(name).expanduser().is_dir():
-            raise RuntimeError(
-                "Local Nemotron remote-code processor paths require an explicitly "
-                "injected reviewed processor."
-            )
-        if not name.startswith(self._processor_model_prefix):
-            raise RuntimeError(
-                f"Nemotron processor {name!r} is not approved for remote-code "
-                "loading. Inject a reviewed processor."
-            )
-        transformers = _require_transformers("Auto-loading a Nemotron 3.5 processor")
-        self._processor = transformers.AutoProcessor.from_pretrained(
-            name, trust_remote_code=True
-        )
-        return self._processor
 
     @classmethod
     def _logical_multimodal_content(
@@ -863,135 +818,40 @@ class Nemotron35Renderer(Nemotron3Renderer):
                 rendered.append(str(item.get("text") or ""))
         return "".join(rendered), image_parts
 
-    @staticmethod
-    def _load_image(part: dict[str, Any]):
-        raw = _image_source(part)
-        if isinstance(raw, str) and not raw.startswith("data:image/"):
-            raise ValueError(
-                "Nemotron 3.5 accepts in-memory images or data:image URIs; "
-                "network and filesystem image sources are disabled."
-            )
-        return _load_pil_image(part)
-
-    def _process_image(self, part: dict[str, Any]) -> tuple[dict[str, Any], int, str]:
-        self._image_token_id()
-        image = self._load_image(part)
-        output = self._get_processor().image_processor(
-            images=[image], return_tensors="np"
-        )
-        return output, int(output["num_tokens"][0]), _image_hash(image)
-
-    @staticmethod
-    def _expand_image_tokens(content: str, token_counts: list[int]) -> str:
-        if content.count("<image>") != len(token_counts):
-            raise ValueError(
-                "Nemotron image content must contain one <image> placeholder per image."
-            )
-        segments = content.split("<image>")
-        expanded = [segments[0]]
-        for count, suffix in zip(token_counts, segments[1:]):
-            expanded.append("<img>" + "<image>" * count + "</img>" + suffix)
-        return "".join(expanded)
-
-    def _transform_multimodal_messages(
-        self,
-        messages: list[Message],
-        *,
-        process_multimodal: bool,
-    ) -> tuple[
-        list[Message], list[tuple[dict[str, Any], int, str]], list[dict[str, Any]]
-    ]:
-        transformed: list[Message] = []
-        raw_images: list[dict[str, Any]] = []
-        processed_images: list[tuple[dict[str, Any], int, str]] = []
-        for message in messages:
-            copied = dict(message)
-            content = message.get("content")
-            if isinstance(content, list) and any(
-                _is_image_part(item) for item in content
-            ):
-                logical_content, image_parts = self._logical_multimodal_content(content)
-                if process_multimodal:
-                    current_images = [self._process_image(part) for part in image_parts]
-                    logical_content = self._expand_image_tokens(
-                        logical_content, [item[1] for item in current_images]
-                    )
-                    processed_images.extend(current_images)
-                else:
-                    raw_images.extend(image_parts)
-                copied["content"] = logical_content
-            transformed.append(copied)
-        return transformed, processed_images, raw_images
-
     def render(
         self,
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
-        process_multimodal: bool = True,
     ) -> RenderedTokens:
-        transformed, processed_images, raw_images = self._transform_multimodal_messages(
-            messages, process_multimodal=process_multimodal
-        )
+        transformed: list[Message] = []
+        images: list[dict[str, Any]] = []
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, list) and any(map(_is_image_part, content)):
+                text, parts = self._logical_multimodal_content(content)
+                images.extend(parts)
+                message = {**message, "content": text}
+            transformed.append(message)
 
         rendered = super().render(
-            transformed,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
+            transformed, tools=tools, add_generation_prompt=add_generation_prompt
         )
-        if raw_images:
-            offsets = [i for i, t in enumerate(rendered.token_ids) if t == self._image]
-            if len(offsets) != len(raw_images):
-                raise ValueError(
-                    "Nemotron image content must contain one <image> placeholder per image."
-                )
-            media = [
-                MediaPlaceholder("image", offset, part)
-                for offset, part in zip(offsets, raw_images)
-            ]
-            return replace(rendered, media=media)
-        if not processed_images:
+        if not images:
             return rendered
-
-        image_token_id = self._image_token_id()
-        placeholder_runs: list[PlaceholderRange] = []
-        cursor = 0
-        for _, length, _ in processed_images:
-            while (
-                cursor < len(rendered.token_ids)
-                and rendered.token_ids[cursor] != image_token_id
-            ):
-                cursor += 1
-            if (
-                rendered.token_ids[cursor : cursor + length]
-                != [image_token_id] * length
-            ):
-                raise ValueError(
-                    "Rendered Nemotron image placeholders are not contiguous."
-                )
-            placeholder_runs.append(PlaceholderRange(offset=cursor, length=length))
-            cursor += length
-
-        mm_data = MultiModalData(
-            mm_hashes={"image": [item[2] for item in processed_images]},
-            mm_placeholders={"image": placeholder_runs},
-            mm_items={
-                "image": [
-                    {
-                        key: processor_output[key]
-                        for key in (
-                            "pixel_values",
-                            "imgs_sizes",
-                            "num_tokens",
-                            "num_patches",
-                        )
-                    }
-                    for processor_output, _, _ in processed_images
-                ],
-            },
-        )
-        return replace(rendered, multi_modal_data=mm_data)
+        if self._image is None:
+            raise RuntimeError("This Nemotron 3.5 tokenizer has no <image> token.")
+        offsets = [i for i, t in enumerate(rendered.token_ids) if t == self._image]
+        if len(offsets) != len(images):
+            raise ValueError(
+                "Nemotron image content must contain one <image> placeholder per image."
+            )
+        media = [
+            MediaPlaceholder("image", offset, part)
+            for offset, part in zip(offsets, images)
+        ]
+        return replace(rendered, media=media)
 
     def bridge_to_next_turn(
         self,
@@ -1000,18 +860,13 @@ class Nemotron35Renderer(Nemotron3Renderer):
         new_messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
-        previous_multi_modal_data: MultiModalData | None = None,
-        process_multimodal: bool = True,
     ) -> RenderedTokens | None:
         has_new_images = any(
             isinstance(message.get("content"), list)
             and any(_is_image_part(item) for item in message["content"])
             for message in new_messages
         )
-        if has_new_images or (
-            previous_multi_modal_data is not None
-            and not previous_multi_modal_data.is_empty()
-        ):
+        if has_new_images:
             return None
         return super().bridge_to_next_turn(
             previous_prompt_ids,

@@ -218,30 +218,3 @@ def test_load_tokenizer_real_kimi_uses_pinned_revision():
     assert tok is not None
     ids = tok.encode("hello", add_special_tokens=False)
     assert len(ids) > 0
-
-
-@pytest.mark.parametrize("model", ["moonshotai/Kimi-K2.5", "moonshotai/Kimi-K2.6"])
-@patch("transformers.AutoProcessor.from_pretrained")
-def test_kimi_processor_loads_with_pinned_revision(mock_from_pretrained, model):
-    from renderers.kimi_k25 import KimiK25Renderer
-
-    renderer = object.__new__(KimiK25Renderer)
-    renderer._processor = None
-    renderer._tokenizer = SimpleNamespace(name_or_path=model)
-    renderer._get_processor()
-    assert mock_from_pretrained.call_args.kwargs == {
-        "trust_remote_code": True,
-        "revision": TRUSTED_REVISIONS[model],
-    }
-
-
-@patch("transformers.AutoProcessor.from_pretrained")
-def test_kimi_processor_of_another_repo_is_refused(mock_from_pretrained):
-    from renderers.kimi_k25 import KimiK25Renderer
-
-    renderer = object.__new__(KimiK25Renderer)
-    renderer._processor = None
-    renderer._tokenizer = SimpleNamespace(name_or_path="someone/Kimi-K2.5")
-    with pytest.raises(RuntimeError, match="no version of it was reviewed"):
-        renderer._get_processor()
-    mock_from_pretrained.assert_not_called()

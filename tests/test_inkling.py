@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-import numpy as np
 import pytest
 
 from renderers import create_renderer
@@ -243,35 +242,17 @@ def test_unknown_content_part_type_raises():
         )
 
 
-def test_input_image_field_loads_during_render_and_bridge(monkeypatch):
-    from PIL import Image
-
-    renderer = _renderer()
-    image = Image.new("RGB", (2, 2), color="navy")
-    processed_images = []
-
-    def process_image(pil, _image_hash):
-        processed_images.append(pil)
-        return {"pixel_values": np.zeros((1, 1), dtype=np.float32)}, 1
-
-    monkeypatch.setattr(renderer, "_process_image", process_image)
-    part = {"type": "input_image", "input_image": image}
-
-    rendered = renderer.render([{"role": "user", "content": [part]}])
-    assert rendered.multi_modal_data is not None
-    assert len(rendered.multi_modal_data.mm_items["image"]) == 1
-
+def test_bridge_with_an_image_matches_a_full_render():
+    part = {"type": "input_image", "image_url": "https://example.invalid/a.png"}
     bridged, fresh = _bridge_case(
-        renderer,
+        _renderer(),
         [{"role": "user", "content": "Describe this later."}],
         {"role": "assistant", "content": "Okay."},
         [{"role": "user", "content": [part]}],
     )
     assert bridged is not None
     assert bridged.token_ids == fresh
-    assert bridged.multi_modal_data is not None
-    assert len(bridged.multi_modal_data.mm_items["image"]) == 1
-    assert processed_images and all(pil is image for pil in processed_images)
+    assert [m.part for m in bridged.media] == [part]
 
 
 # ── Tool-name resolution ──────────────────────────────────────────────
@@ -465,43 +446,6 @@ def test_bridge_refuses_tool_needing_prior_name_resolution():
 def test_config_accepts_labels_and_floats():
     for eff in ("none", "minimal", "low", "medium", "high", "max", 0.0, 0.5, 0.99):
         InklingRendererConfig(reasoning_effort=eff)
-
-
-def test_audio_cache_has_an_independent_bound_and_uses_public_processor_api():
-    class FakeProcessor:
-        def __init__(self):
-            self.calls = []
-
-        def __call__(self, **kwargs):
-            self.calls.append(kwargs)
-            return {
-                "audio_input_ids": np.zeros((1, 1, 80), dtype=np.int32),
-                "audio_input_ids_mask": np.ones((1, 1), dtype=bool),
-            }
-
-    processor = FakeProcessor()
-    renderer = InklingRenderer(
-        _tok(),
-        InklingRendererConfig(image_cache_max=1, audio_cache_max=2),
-        processor=processor,
-    )
-    renderer._process_audio(np.zeros(8, dtype=np.float32), 16_000)
-    renderer._process_audio(np.ones(8, dtype=np.float32), 16_000)
-
-    assert len(renderer._audio_cache) == 2
-    assert all(call["return_tensors"] == "pt" for call in processor.calls)
-    assert all(call["sampling_rate"] == 16_000 for call in processor.calls)
-
-
-def test_processor_unavailable_fails_lazily_with_upgrade_message(monkeypatch):
-    def unavailable(*args, **kwargs):
-        raise ValueError("unknown processor")
-
-    monkeypatch.setattr("transformers.AutoProcessor.from_pretrained", unavailable)
-    renderer = _renderer()
-
-    with pytest.raises(RuntimeError, match="Transformers >=5.14"):
-        renderer._get_processor()
 
 
 @pytest.mark.parametrize("bad", ["no_think", "bogus", 1.5, -0.1])

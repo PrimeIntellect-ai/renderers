@@ -23,6 +23,7 @@ from renderers.base import (
     ToolCallParseStatus,
 )
 from renderers.client import (
+    OverlongPromptError,
     _content_parts,
     _resolve_max_prompt_len,
     _parse_compact_logprobs,
@@ -528,7 +529,6 @@ def test_generate_builds_request_body_and_parses_response(
     assert result["routed_experts"]["shape"] == [2, 1, 1]
     assert isinstance(result["routed_experts"]["data"], bytes)
     assert result["routed_experts"]["data"] == base64.b64encode(b"\x01\x02")
-    assert result["multi_modal_data"] is None
     assert result["request_id"] == "gen-test"
     # Without engine usage, the counts come from the token ids.
     token_usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
@@ -551,48 +551,72 @@ def test_generate_builds_request_body_and_parses_response(
     assert tc.status == ToolCallParseStatus.OK
 
 
-def test_generate_process_multimodal_false_sends_content_parts():
-    class DeferredMultimodalRenderer(_FakeRenderer):
-        supports_process_multimodal = True
+class _ImageRenderer(_FakeRenderer):
+    is_multimodal = True
 
-        def render(
-            self,
-            messages,
-            *,
-            tools=None,
-            add_generation_prompt=False,
-            process_multimodal=True,
-        ):
-            assert process_multimodal is False
-            return RenderedTokens(token_ids=[1, 2, 3])
+    def render(self, messages, *, tools=None, add_generation_prompt=False):
+        return RenderedTokens(token_ids=[1, 2, 3])
 
+
+_IMAGE_URL = "data:image/png;base64,aW1hZ2U="
+_IMAGE_MESSAGES = [
+    {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "look"},
+            {"type": "image_url", "image_url": {"url": _IMAGE_URL}},
+        ],
+    }
+]
+
+
+@pytest.mark.parametrize("prompt_ids", [None, [1, 2, 3]])
+def test_generate_sends_raw_images(prompt_ids):
     client = _FakeClient()
-    image_url = "data:image/png;base64,aW1hZ2U="
     result = asyncio.run(
         generate(
             client=client,
-            renderer=DeferredMultimodalRenderer(),
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "look"},
-                        {"type": "image_url", "image_url": {"url": image_url}},
-                    ],
-                }
-            ],
+            renderer=_ImageRenderer(),
+            messages=_IMAGE_MESSAGES,
             model="test-model",
-            process_multimodal=False,
+            prompt_ids=prompt_ids,
         )
     )
 
     body = client.calls[0]["body"]
-    assert body["content_parts"] == [{"type": "image_url", "url": image_url}]
+    assert body["token_ids"] == [1, 2, 3]
+    assert body["content_parts"] == [{"type": "image_url", "url": _IMAGE_URL}]
     assert body["return_token_ids"] is True
-    assert "features" not in body
     assert result["renderer_prompt_ids"] == [1, 2, 3]
     assert result["prompt_ids"] == [1, 2, 2, 3]
     assert result["mm_placeholders"] == {"image": [{"offset": 1, "length": 2}]}
+
+
+def test_generate_refuses_images_for_a_text_model():
+    client = _FakeClient()
+    with pytest.raises(NotImplementedError, match="_FakeRenderer does not support"):
+        asyncio.run(
+            generate(
+                client=client,
+                renderer=_FakeRenderer(),
+                messages=_IMAGE_MESSAGES,
+                model="test-model",
+            )
+        )
+    assert client.calls == []
+
+
+def test_generate_refuses_a_long_prompt_with_images():
+    with pytest.raises(OverlongPromptError):
+        asyncio.run(
+            generate(
+                client=_FakeClient(),
+                renderer=_ImageRenderer(),
+                messages=_IMAGE_MESSAGES,
+                model="test-model",
+                max_prompt_len=2,
+            )
+        )
 
 
 def test_content_parts_of_every_spelling():
@@ -843,266 +867,6 @@ def test_generate_threads_prompt_attribution_through_prebuilt_prompt_path():
 
     # Exact passthrough — same object, no copy / no transform.
     assert result["prompt_attribution"] is supplied
-
-
-# ---------------------------------------------------------------------------
-# Multimodal features payload.
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.model
-@pytest.mark.multimodal
-@pytest.mark.parametrize(
-    "model_id,renderer_class_path",
-    [
-        ("Qwen/Qwen3-VL-4B-Instruct", "renderers.qwen3_vl:Qwen3VLRenderer"),
-        ("Qwen/Qwen3.5-2B", "renderers.qwen35:Qwen35Renderer"),
-        ("Qwen/Qwen3.8-27B", "renderers.qwen38:Qwen38Renderer"),
-        ("Qwen/Qwen3.8-Flash-Next", "renderers.qwen38:Qwen38Renderer"),
-    ],
-    ids=["qwen3_vl", "qwen35", "qwen38", "qwen38_flash_next"],
-)
-def test_generate_serializes_multimodal_features_for_qwen_vl_family(
-    model_id, renderer_class_path
-):
-    """When the renderer emits ``MultiModalData``, ``generate`` translates
-    it into vLLM's ``features`` payload (mm_hashes + mm_placeholders +
-    base64-encoded kwargs_data) and sticks it in the request body. Covers
-    every renderer routed through ``_build_qwen_vl_features``."""
-    import importlib
-
-    pytest.importorskip("torch")
-    pytest.importorskip("vllm", reason="vllm needed for features serialization")
-
-    import torch as _torch
-
-    from renderers.base import MultiModalData, PlaceholderRange
-    from tests.model_assets import load_test_tokenizer as load_tokenizer
-
-    mod_name, cls_name = renderer_class_path.split(":")
-    renderer_cls = getattr(importlib.import_module(mod_name), cls_name)
-
-    # Build a minimal real renderer so type dispatch in
-    # _build_mm_features hits the qwen branch. The tokenizer is only
-    # touched in __init__ to grab special-token ids; render() / etc.
-    # aren't called here because we pre-supply prompt_ids + mm_data.
-    tokenizer = load_tokenizer(model_id)
-    renderer = renderer_cls(tokenizer)
-
-    # Two synthetic 1×2×2 images. Field factory expects pixel_values
-    # shape ``(sum_HW, embed_dim)`` and grid_thw shape ``(N, 3)``; the
-    # values themselves don't matter for the encoding round-trip.
-    mm_data = MultiModalData(
-        mm_hashes={"image": ["aaa", "bbb"]},
-        mm_placeholders={
-            "image": [
-                PlaceholderRange(offset=5, length=1),
-                PlaceholderRange(offset=10, length=1),
-            ]
-        },
-        mm_items={
-            "image": [
-                {
-                    "pixel_values": _torch.zeros(4, 8, dtype=_torch.float32),
-                    "image_grid_thw": _torch.tensor([[1, 2, 2]], dtype=_torch.int64),
-                },
-                {
-                    "pixel_values": _torch.zeros(4, 8, dtype=_torch.float32),
-                    "image_grid_thw": _torch.tensor([[1, 2, 2]], dtype=_torch.int64),
-                },
-            ],
-        },
-    )
-
-    client = _FakeClient()
-    asyncio.run(
-        generate(
-            client=client,
-            renderer=renderer,
-            messages=[],
-            model="qwen3-vl",
-            prompt_ids=list(range(20)),
-            multi_modal_data=mm_data,
-            sampling_params={"max_tokens": 4},
-        )
-    )
-
-    body = client.calls[0]["body"]
-    assert "features" in body, "multimodal call should attach features"
-    features = body["features"]
-    assert features["mm_hashes"] == {"image": ["aaa", "bbb"]}
-    assert features["mm_placeholders"] == {
-        "image": [{"offset": 5, "length": 1}, {"offset": 10, "length": 1}],
-    }
-    assert "kwargs_data" in features
-    assert features["kwargs_data"] is not None
-    assert "image" in features["kwargs_data"]
-    assert len(features["kwargs_data"]["image"]) == 2
-    # Items are base64 strings (encode_mm_kwargs_item output).
-    for item in features["kwargs_data"]["image"]:
-        assert isinstance(item, str) and len(item) > 0
-
-
-@pytest.mark.model
-@pytest.mark.multimodal
-def test_generate_serializes_multimodal_features_for_gemma4():
-    """Gemma 4's HF image positions are translated to vLLM's field name."""
-    pytest.importorskip("torch")
-    pytest.importorskip("vllm", reason="vllm needed for features serialization")
-
-    import torch as _torch
-
-    from renderers.base import MultiModalData, PlaceholderRange
-    from renderers.gemma4 import Gemma4Renderer
-    from tests.model_assets import load_test_tokenizer as load_tokenizer
-
-    renderer = Gemma4Renderer(load_tokenizer("google/gemma-4-31B-it"))
-    mm_data = MultiModalData(
-        mm_hashes={"image": ["aaa", "bbb"]},
-        mm_placeholders={
-            "image": [
-                PlaceholderRange(offset=5, length=2),
-                PlaceholderRange(offset=12, length=2),
-            ]
-        },
-        mm_items={
-            "image": [
-                {
-                    "pixel_values": _torch.zeros(1, 4, 8),
-                    "image_position_ids": _torch.zeros(1, 4, 2, dtype=_torch.int64),
-                },
-                {
-                    "pixel_values": _torch.zeros(1, 4, 8),
-                    "image_position_ids": _torch.zeros(1, 4, 2, dtype=_torch.int64),
-                },
-            ]
-        },
-    )
-
-    client = _FakeClient()
-    asyncio.run(
-        generate(
-            client=client,
-            renderer=renderer,
-            messages=[],
-            model="gemma4",
-            prompt_ids=list(range(20)),
-            multi_modal_data=mm_data,
-            sampling_params={"max_tokens": 4},
-        )
-    )
-
-    features = client.calls[0]["body"]["features"]
-    assert features["mm_hashes"] == {"image": ["aaa", "bbb"]}
-    assert features["mm_placeholders"] == {
-        "image": [
-            {"offset": 5, "length": 2},
-            {"offset": 12, "length": 2},
-        ]
-    }
-    assert len(features["kwargs_data"]["image"]) == 2
-    assert all(
-        isinstance(item, str) and item for item in features["kwargs_data"]["image"]
-    )
-
-
-def test_generate_serializes_nemotron_dynamic_image_features():
-    pytest.importorskip("torch")
-    pytest.importorskip("vllm", reason="vllm needed for features serialization")
-
-    from vllm.entrypoints.scale_out.token_in_token_out.mm_serde import (
-        decode_mm_kwargs_item,
-    )
-    from vllm.model_executor.models.nano_nemotron_vl import NemotronH_Nano_VL_V2
-    from vllm.multimodal.inputs import MultiModalKwargsItems
-
-    from renderers.base import MultiModalData, PlaceholderRange
-    from renderers.nemotron3 import Nemotron35Renderer
-
-    class _FakeNemotronRenderer(Nemotron35Renderer):
-        def get_stop_token_ids(self):
-            return [99]
-
-        def parse_response(self, completion_ids, *, tools=None, prompt_ids=None):
-            return ParsedResponse(content="done")
-
-    renderer = object.__new__(_FakeNemotronRenderer)
-    mm_data = MultiModalData(
-        mm_hashes={"image": ["wide", "tall"]},
-        mm_placeholders={
-            "image": [
-                PlaceholderRange(offset=2, length=6),
-                PlaceholderRange(offset=10, length=6),
-            ]
-        },
-        mm_items={
-            "image": [
-                {
-                    "pixel_values": np.zeros((1, 3, 32, 48), dtype=np.float32),
-                    "imgs_sizes": np.array([[32, 48]], dtype=np.int64),
-                    "num_tokens": [6],
-                    "num_patches": [1],
-                },
-                {
-                    "pixel_values": np.ones((1, 3, 48, 32), dtype=np.float32),
-                    "imgs_sizes": np.array([[48, 32]], dtype=np.int64),
-                    "num_tokens": [6],
-                    "num_patches": [1],
-                },
-            ]
-        },
-    )
-    client = _FakeClient()
-
-    asyncio.run(
-        generate(
-            client=client,
-            renderer=renderer,
-            messages=[],
-            model="nemotron35-super",
-            prompt_ids=list(range(20)),
-            multi_modal_data=mm_data,
-            sampling_params={"max_tokens": 4},
-        )
-    )
-
-    features = client.calls[0]["body"]["features"]
-    assert features["mm_hashes"] == {"image": ["wide", "tall"]}
-    assert features["mm_placeholders"] == {
-        "image": [{"offset": 2, "length": 6}, {"offset": 10, "length": 6}]
-    }
-    decoded_items = [
-        decode_mm_kwargs_item(item) for item in features["kwargs_data"]["image"]
-    ]
-    decoded = [item.get_data() for item in decoded_items]
-    assert [tuple(item["pixel_values_flat"].shape) for item in decoded] == [
-        (3, 32, 48),
-        (3, 48, 32),
-    ]
-    assert [tuple(item["imgs_sizes"]) for item in decoded] == [
-        (32, 48),
-        (48, 32),
-    ]
-    assert [int(item["num_tokens_per_image"]) for item in decoded] == [6, 6]
-    assert all("image_num_patches" not in item for item in decoded)
-
-    kwargs = MultiModalKwargsItems({"image": decoded_items}).get_data()
-    model = object.__new__(NemotronH_Nano_VL_V2)
-    model.dynamic_resolution = True
-    model.patch_size = 16
-    image_input = model._parse_and_validate_image_input(**kwargs)
-
-    assert image_input is not None
-    assert tuple(image_input["pixel_values_flat"].shape) == (
-        1,
-        12,
-        3 * 16 * 16,
-    )
-    assert [tuple(size) for size in image_input["imgs_sizes"]] == [
-        (32, 48),
-        (48, 32),
-    ]
-    assert image_input["num_tokens_per_image"] == [6, 6]
 
 
 # ---------------------------------------------------------------------------

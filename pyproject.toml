@@ -45,10 +45,8 @@ transformers = [
     "transformers>=5.22.2",
 ]
 
-# Image/audio renderers also need Pillow to resolve media inputs. Keep this as
-# a separate convenience extra so tokenizer-only users do not pull it in.
+# The old name of the extra. verifiers and prime-rl still install through it.
 multimodal = [
-    "pillow>=13.0.0",
     "transformers>=5.22.2",
 ]
 
@@ -101,15 +99,12 @@ packages = ["renderers"]
 
 [dependency-groups]
 dev = [
-    "pillow>=13.0.0",
     "pre-commit",
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",
     "ruff",
-    "torch>=2.11.0",
-    "torchvision>=0.26.0",
     "ty>=0.0.1a29,<0.0.22",
-    # Optional for consumers, but required by tokenizer/parity/VLM tests.
+    # Optional for consumers, but required by the tokenizer and parity tests.
     "transformers>=5.22.2",
 ]
 
@@ -148,5 +143,5 @@ invalid-assignment = "warn"
 [tool.pytest.ini_options]
 markers = [
     "model: requires real tokenizer or processor assets at pinned revisions",
-    "multimodal: exercises real image/audio/video processors or model sidecars",
+    "multimodal: renders images, audio or videos",
 ]

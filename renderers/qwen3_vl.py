@@ -1,19 +1,8 @@
-"""Qwen3-VL renderer with multimodal (image + video) support.
+"""Qwen3-VL renderer.
 
-Produces a token stream that matches ``Qwen3VLProcessor.apply_chat_template``
-byte-for-byte for text-only inputs and emits the same
-``<|vision_start|>`` + N×``<|image_pad|>`` + ``<|vision_end|>`` expansion
-for image inputs as the HF processor (``N = image_grid_thw.prod() //
-merge_size**2``).
-
-Image data is shipped to the inference engine via
-``RenderedTokens.multi_modal_data``: ``mm_placeholders`` records the
-``(offset, length)`` span of each image's placeholder tokens in the
-prompt, ``mm_items`` carries the per-image processor output
-(``pixel_values``, ``image_grid_thw``), and ``mm_hashes`` carries a
-stable identifier for cache lookup. The wire-format conversion to
-vLLM's ``/inference/v1/generate`` ``features`` field lives in
-``renderers.client``.
+Matches the model's chat template for text and images. An image is one
+``<|image_pad|>`` between ``<|vision_start|>`` and ``<|vision_end|>``; the
+inference engine processes it and adds as many as it needs.
 
 BPE boundary discipline: text runs that the chat template emits
 contiguously (e.g. ``"user\\n" + content_text``) must be encoded as a
@@ -26,27 +15,20 @@ also can't merge across.
 
 from __future__ import annotations
 
-import base64
-import contextlib
-import hashlib
-import io
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from functools import partial
 from itertools import count
 from typing import Any
-from urllib.parse import urlparse
 
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
     Message,
-    MultiModalData,
     ParsedResponse,
     RenderedTokens,
     ToolSpec,
     Tokenizer,
-    _require_transformers,
     reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
@@ -104,104 +86,6 @@ def _is_video_part(item: Any) -> bool:
     return bool(item.get("video")) or bool(item.get("video_url"))
 
 
-def _to_rgb(image):
-    """Turn an opened image into RGB the way vLLM does.
-
-    Applies the EXIF rotation and puts transparent pixels on white, so that
-    training sees the picture that the model saw during a rollout.
-    """
-    from PIL import ExifTags, Image, ImageOps
-
-    with contextlib.suppress(Exception):  # damaged EXIF data
-        if image.getexif().get(ExifTags.Base.Orientation, 1) != 1:
-            image = ImageOps.exif_transpose(image)
-    if image.mode == "RGB":
-        return image
-    if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
-        image = image.convert("RGBA")
-        canvas = Image.new("RGB", image.size, (255, 255, 255))
-        canvas.paste(image, mask=image.getchannel("A"))
-        return canvas
-    return image.convert("RGB")
-
-
-def _store_image(cache: dict, key: str, value: Any, limit: int) -> None:
-    """Add a processed image, dropping the oldest one when the cache is full."""
-    if limit <= 0:
-        return
-    if len(cache) >= limit:
-        cache.pop(next(iter(cache)))
-    cache[key] = value
-
-
-def _image_source(part: Mapping[str, Any]) -> Any:
-    """What an image part points to, such as a URL or a PIL image."""
-    for key in (*IMAGE_TYPES, "url", "path"):
-        source = part.get(key)
-        if source is not None:
-            return _image_source(source) if isinstance(source, Mapping) else source
-    return None
-
-
-def _load_pil_image(item: Mapping[str, Any]):
-    """Resolve an ImagePart to an RGB PIL Image.
-
-    Accepts pre-loaded PIL Images, raw bytes, filesystem paths,
-    ``file://``/``http(s)://`` URLs, and ``data:image/...;base64,...`` URIs.
-    """
-    try:
-        from PIL import Image
-    except ImportError as exc:
-        raise RuntimeError(
-            "Pillow is required for multimodal rendering. Install with "
-            "`pip install Pillow` (or `pip install renderers[multimodal]`)."
-        ) from exc
-
-    raw = _image_source(item)
-
-    if isinstance(raw, Image.Image):
-        return _to_rgb(raw)
-
-    if isinstance(raw, (bytes, bytearray)):
-        return _to_rgb(Image.open(io.BytesIO(raw)))
-
-    if not isinstance(raw, str):
-        raise TypeError(
-            f"Unsupported image source {type(raw).__name__!r}; expected PIL "
-            "Image, bytes, path, http(s):// URL, file:// URL, or data: URI."
-        )
-
-    if raw.startswith("data:"):
-        # data:image/png;base64,XXXX
-        _, _, payload = raw.partition(",")
-        return _to_rgb(Image.open(io.BytesIO(base64.b64decode(payload))))
-
-    parsed = urlparse(raw)
-    if parsed.scheme in ("http", "https"):
-        import urllib.request
-
-        with urllib.request.urlopen(raw) as resp:  # noqa: S310 — user-supplied URL
-            return _to_rgb(Image.open(io.BytesIO(resp.read())))
-
-    if parsed.scheme == "file" or parsed.scheme == "":
-        path = parsed.path if parsed.scheme == "file" else raw
-        return _to_rgb(Image.open(path))
-
-    raise ValueError(f"Unsupported image URL scheme: {parsed.scheme!r} in {raw!r}")
-
-
-def _image_hash(pil_image) -> str:
-    """Stable per-image identifier for cache lookup.
-
-    Uses the resolved RGB bytes so two ``ImagePart``\\s pointing at the
-    same logical image (path, in-memory, data URI) hash identically.
-    """
-    h = hashlib.sha256()
-    h.update(pil_image.tobytes())
-    h.update(f"{pil_image.size}".encode())
-    return h.hexdigest()[:32]
-
-
 class Qwen3VLRenderer(TokenRenderer):
     """Deterministic message-to-token renderer for Qwen3-VL models.
 
@@ -210,11 +94,6 @@ class Qwen3VLRenderer(TokenRenderer):
         config: Typed renderer config (see
             :class:`renderers.Qwen3VLRendererConfig`). Defaults to a
             blank config with template defaults.
-        processor: Optional ``Qwen3VLProcessor``. Required when rendering
-            messages that contain image / video parts. If not supplied,
-            the renderer lazy-loads it via ``AutoProcessor.from_pretrained``
-            keyed off ``tokenizer.name_or_path`` the first time a
-            multimodal part is seen.
 
     Qwen3-VL has no historical reasoning channel in this renderer. The
     default bridge policy therefore resolves to ``"all"``; explicit
@@ -226,17 +105,12 @@ class Qwen3VLRenderer(TokenRenderer):
         """Whether full renders preserve completed conversation prefixes."""
         return True
 
-    supports_process_multimodal = True
-
     def __init__(
         self,
         tokenizer: Tokenizer,
         config: Qwen3VLRendererConfig | None = None,
-        *,
-        processor: Any = None,
     ):
         self._tokenizer = tokenizer
-        self._processor = processor
         self.config = config or Qwen3VLRendererConfig()
         self.effective_thinking_retention = resolve_thinking_retention(
             self.config,
@@ -256,43 +130,14 @@ class Qwen3VLRenderer(TokenRenderer):
         self._image_pad = self._token_id("<|image_pad|>")
         self._video_pad = self._token_id("<|video_pad|>")
 
-        # Per-instance image-processor cache. The HF image processor is the
-        # most expensive step on the renderer hot path (~tens of ms per
-        # image for typical grid_thw). The same image gets re-seen across
-        # ``rollouts_per_example`` rollouts of one example and (for
-        # multi-turn) across turn boundaries when the bridge re-renders
-        # rather than extends. Cache keyed by content hash — values are
-        # tuples of ``(processor_out, num_image_tokens)`` — bounded to
-        # avoid unbounded growth on long-lived pools.
-        self._image_cache: dict[str, tuple[Any, int]] = {}
-
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
         """Token-id → modality marker used to build ``mm_token_type_ids``.
 
-        Qwen3-VL uses a single placeholder token per image/video patch
-        (``<|image_pad|>``, ``<|video_pad|>``); the trainer's forward
-        expects a per-token int tensor where 1 = image patch, 2 = video
-        patch, 0 = anything else. The orchestrator walks the final token
-        sequence and applies this map (constant per renderer instance,
-        cached at construction) — no separate processor load needed.
+        The trainer's forward expects a per-token int tensor where 1 = image
+        patch, 2 = video patch, 0 = anything else.
         """
         return {self._image_pad: 1, self._video_pad: 2}
-
-    def _get_processor(self):
-        if self._processor is not None:
-            return self._processor
-        name = getattr(self._tokenizer, "name_or_path", None)
-        if not name:
-            raise RuntimeError(
-                "Qwen3VLRenderer needs a processor to render image / video parts. "
-                "Pass `processor=AutoProcessor.from_pretrained(...)` to the "
-                "constructor, or load the tokenizer with a known name_or_path "
-                "so the processor can be auto-loaded."
-            )
-        transformers = _require_transformers("Auto-loading a Qwen3-VL processor")
-        self._processor = transformers.AutoProcessor.from_pretrained(name)
-        return self._processor
 
     @staticmethod
     def _render_text_content(content: Any) -> str:
@@ -330,36 +175,12 @@ class Qwen3VLRenderer(TokenRenderer):
             and content.endswith("</tool_response>")
         )
 
-    def _process_image(self, part: dict[str, Any]):
-        """Resolve, process, and characterize a single image part.
-
-        Returns ``(pil, processor_out, num_image_tokens, image_hash)``.
-        Hashes the loaded PIL first and consults ``self._image_cache``;
-        on hit the HF image-processor call is skipped entirely.
-        """
-        pil = _load_pil_image(part)
-        h = _image_hash(pil)
-        cached = self._image_cache.get(h)
-        if cached is not None:
-            out, num_image_tokens = cached
-            return pil, out, num_image_tokens, h
-        proc = self._get_processor()
-        out = proc.image_processor(images=[pil], return_tensors="np")
-        grid_thw = out["image_grid_thw"][0]
-        merge_size = proc.image_processor.merge_size
-        num_image_tokens = int(grid_thw.prod()) // (merge_size * merge_size)
-        _store_image(
-            self._image_cache, h, (out, num_image_tokens), self.config.image_cache_max
-        )
-        return pil, out, num_image_tokens, h
-
     def render(
         self,
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
-        process_multimodal: bool = True,
     ) -> RenderedTokens:
         if not messages:
             raise ValueError("No messages provided.")
@@ -370,9 +191,7 @@ class Qwen3VLRenderer(TokenRenderer):
         # across the entire conversation; they increment unconditionally
         # on each image / video (the Qwen3-VL template increments first,
         # then emits ``Picture N: `` only when ``add_vision_id`` is set).
-        render_media_content = partial(
-            self._emit_media_content, em, count(1), process_multimodal
-        )
+        render_media_content = partial(self._emit_media_content, em, count(1))
 
         # ── 1. System + tools ───────────────────────────────────────
         first_is_system = messages[0].get("role") == "system"
@@ -474,18 +293,7 @@ class Qwen3VLRenderer(TokenRenderer):
         new_messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
-        previous_multi_modal_data: MultiModalData | None = None,
-        process_multimodal: bool = True,
     ) -> "RenderedTokens | None":
-        """Extend the prior turn with ``new_messages``.
-
-        Returns ``RenderedTokens`` so the caller recovers placeholder
-        offsets and processed tensors for images that appear in
-        ``new_messages``. ``previous_multi_modal_data`` carries forward
-        images from earlier turns — their placeholder offsets are
-        unchanged in the new prompt (they sit at lower positions than
-        the synthesized close token), so we just concatenate.
-        """
         if (
             not previous_prompt_ids
             or not new_messages
@@ -522,46 +330,11 @@ class Qwen3VLRenderer(TokenRenderer):
         if previous_ids is None:
             return None
 
-        # ``add_vision_id`` numbers placeholders across the whole
-        # conversation. The bridge can only seed that counter from
-        # ``previous_multi_modal_data`` (raw prior token ids don't carry
-        # the image/video count back), so if the caller asks for
-        # ``add_vision_id=True`` while omitting prior mm-data on a
-        # conversation that already contains images, the bridged
-        # output would silently emit ``Picture 1:`` again. Refuse the
-        # bridge in that case — the caller falls back to a full
-        # re-render, which has the full message list and counts
-        # correctly.
-        if (
-            self.config.add_vision_id
-            and process_multimodal
-            and previous_multi_modal_data is None
-            and self._vision_start in previous_ids
-        ):
-            return None
+        em = BufferedTokenStream(self._tokenizer, previous_ids)
 
-        em = BufferedTokenStream(
-            self._tokenizer,
-            previous_ids,
-            previous_multi_modal_data if process_multimodal else None,
-        )
-
-        # Seed the vision counters from any prior-turn images / videos
-        # the bridge was handed via ``previous_multi_modal_data``. The
-        # ``add_vision_id`` template numbers placeholders across the
-        # whole conversation, so a new turn's first image is
-        # ``Picture {prev_total + 1}``. The bridge can't recover this
-        # count from raw token ids, so callers must thread
-        # ``previous_multi_modal_data`` through when they want
-        # ``add_vision_id`` parity across turns.
-        images_before = 0
-        if process_multimodal and previous_multi_modal_data is not None:
-            images_before = len(previous_multi_modal_data.mm_items.get("image", []))
-        elif not process_multimodal:
-            images_before = previous_ids.count(self._image_pad)
-        render_media_content = partial(
-            self._emit_media_content, em, count(images_before + 1), process_multimodal
-        )
+        # ``add_vision_id`` counts the images of the whole conversation.
+        numbers = count(previous_ids.count(self._image_pad) + 1)
+        render_media_content = partial(self._emit_media_content, em, numbers)
 
         em.set_msg_idx(-1)
         em.text("\n")
@@ -597,32 +370,21 @@ class Qwen3VLRenderer(TokenRenderer):
         self,
         em: BufferedTokenStream,
         numbers: Iterator[int],
-        process_multimodal: bool,
         part: dict[str, Any],
     ) -> None:
-        """The placeholders stand for data of the caller, so they are content."""
+        """The placeholder stands for data of the caller, so it is content."""
         number = next(numbers)
-        n = 1
-        features = image_hash = None
-        if process_multimodal:
-            _, features, n, image_hash = self._process_image(part)
         if self.config.add_vision_id:
             em.text(f"Picture {number}: ")
         em.special(self._vision_start)
-        for _ in range(n):
-            em.special(self._image_pad, is_content=True)
-        if features is not None and image_hash is not None:
-            item = {k: features[k] for k in ("pixel_values", "image_grid_thw")}
-            em.add_media("image", image_hash, item, tokens=n)
-        else:
-            em.add_placeholder("image", part)
+        em.special(self._image_pad, is_content=True)
+        em.add_media("image", part)
         em.special(self._vision_end)
 
     def _emit_media_content(
         self,
         em: BufferedTokenStream,
         numbers: Iterator[int],
-        process_multimodal: bool,
         content: Any,
     ) -> None:
         """Emit the content of a user, system or tool message, with its images."""
@@ -636,7 +398,7 @@ class Qwen3VLRenderer(TokenRenderer):
                 em.text(item, is_content=True)
             elif isinstance(item, dict):
                 if _is_image_part(item):
-                    self._emit_image(em, numbers, process_multimodal, item)
+                    self._emit_image(em, numbers, item)
                 elif _is_video_part(item):
                     raise NotImplementedError(
                         "Video parts are not yet supported by Qwen3VLRenderer."

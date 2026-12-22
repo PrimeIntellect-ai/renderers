@@ -119,7 +119,6 @@ def _render(messages, *, tools=None, add_generation_prompt=True):
         messages,
         tools=tools,
         add_generation_prompt=add_generation_prompt,
-        process_multimodal=False,
     )
 
 
@@ -243,21 +242,11 @@ def test_one_placeholder_per_image_and_attribution():
     )
     assert renderer.mm_token_type_id_map == {patch: 1}
     assert rendered.token_ids.count(patch) == 2
-    assert rendered.multi_modal_data is None
     for pos, token_id in enumerate(rendered.token_ids):
         if token_id == patch:
             assert rendered.message_indices[pos] == 0
             assert rendered.is_content[pos] is True
             assert rendered.sampled_mask[pos] is False
-
-
-def test_images_require_logical_prompt():
-    _, renderer = _load()
-    messages = [{"role": "user", "content": [IMAGE]}]
-    with pytest.raises(NotImplementedError, match="process_multimodal=False"):
-        renderer.render(messages, add_generation_prompt=True)
-    with pytest.raises(NotImplementedError, match="process_multimodal=False"):
-        renderer.bridge_to_next_turn([1], [1], messages)
 
 
 @pytest.mark.parametrize(

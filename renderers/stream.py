@@ -242,16 +242,18 @@ def _with_tool_names(
 ) -> list[Message] | None:
     """Add the name of the tool to each result, or decline with ``None``.
 
-    ``names`` and ``ids`` are those of the calls. Without the ids, the names are
-    only known if all calls are to the same tool.
+    ``names`` and ``ids`` are those of the calls. Without ids, the name is only
+    known if all calls are to the same tool.
     """
     by_id = dict(zip(ids, names)) if ids and len(ids) == len(names) else {}
     only = names[0] if len(set(names)) == 1 else None
     named = []
     for message in results:
         if message.get("role") == "tool" and not message.get("name"):
-            name = by_id.get(message.get("tool_call_id") or "") or only
-            if not name:
+            id_ = message.get("tool_call_id")
+            name = by_id.get(id_) if id_ and ids is not None else only
+            # Formats differ on whether an empty name counts as one.
+            if not name or message.get("name") is not None:
                 return None
             message = {**message, "name": name}
         named.append(message)

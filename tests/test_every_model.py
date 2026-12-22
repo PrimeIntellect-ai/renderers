@@ -217,15 +217,31 @@ def test_prefix_stability(model, tokenizer):
             assert renderer.is_prefix_stable == (not changed), (options, changed)
 
 
-def test_results_without_names_need_the_ids_of_the_calls(renderer):
+@pytest.mark.parametrize("tools_called", ["one", "two"])
+def test_results_without_names_need_the_ids_of_the_calls(
+    renderer, tokenizer, tools_called
+):
     """If the format has the name of the tool in its result."""
     if not renderer.names_tool_results:
         pytest.skip("this one doesn't")
     messages, tools, _ = CONVERSATIONS["results in another order without names"]
+    if tools_called == "one":
+        messages = deepcopy(messages)
+        for tool_call in messages[1]["tool_calls"]:
+            tool_call["function"]["name"] = "search"
     ids = [renderer.render_ids(messages[:n], tools=tools) for n in (1, 2)]
     completion = ids[1][len(ids[0]) :]
-    for calls in (None, ["a1"], ["x", "y"]):
-        bridged = renderer.bridge_to_next_turn(
-            ids[0], completion, messages[2:], tools=tools, previous_tool_call_ids=calls
+
+    def bridge(calls, results=messages[2:]):
+        return renderer.bridge_to_next_turn(
+            ids[0], completion, results, tools=tools, previous_tool_call_ids=calls
         )
-        assert bridged is None
+
+    assert bridge(["a1", "b2"]) is not None
+    assert (bridge(None) is not None) == (tools_called == "one")
+    # Ids that don't fit, even if all calls are to the same tool.
+    assert bridge(["a1"]) is None
+    assert bridge(["x", "y"]) is None
+    # Some formats keep an empty name, and others look for the right one.
+    results = [{**message, "name": ""} for message in messages[2:]]
+    assert bridge(["a1", "b2"], results) is None

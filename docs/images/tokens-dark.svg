@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 262" width="880" height="262" role="img" font-family="Fig, 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="500">
+<title>The token stream of a conversation</title>
+<desc>Three rows show the same growing list of tokens. First the rendered prompt, then the tokens sampled by the model, then the tool result added by the bridge. Tokens are marked as sampled, message content or template.</desc>
+<style>@font-face{font-family:Fig;font-weight:500;src:url(data:font/woff2;base64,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)}@font-face{font-family:Fig;font-weight:700;src:url(data:font/woff2;base64,d09GMgABAAAAAATwAA4AAAAACDAAAASgAAIAxAAAAAAAAAAAAAAAAAAAAAAAAAAAGhYbIBwwBmAAZBEQCoosiDoBNgIkAxwLHAAEIAUGByAbLwZRlOnNNsEXBzwZ+egO4pIjNOuWDKrqixeGrRWcBg9vTv2SXZKK6KaANAZIbgMgOO3tuLUXABkE9j8AKOepmz8aSzCg0i7wzjNYw9YGyaIJONaQXLvAhxxkTiAmY2ttrkn//73Td6lBL+trnyywzN7/ra170KOGZpsTDefAsXRbGywMqJPp5aPIbHvASi9nWYTvroQA3AEAiUDgjkAAinAsRK06jVrhiglQLQAwNpV0jM/59xw/YhDWoO6jhmAxQDdTtpOncAJpV0JAw9BFdKGXyHN1kzr3O0kDh0EI2Kh+jcY2sY7ujDTF/99gCuGHMtKUJ3JtGIAEYf0xEBKTZk5vvPuDe9CbvvRnCMMYOaOzO706MAiN+K4b9DqNWpUgOZnAwBWFN07V8gLAA4BQIBDERZCRJGITq/QyA4lQ1e9lmrbL6yDPEM9Qt3IPT0+l4kIJ8KAUiIuXcw8P0t3DfmWpdQ8qfBLGs+bF9H15+0Vim4WnOnoE9HDcFVDZAc2hEKT7RDDTfo5NS1eoto6HIsIdDR091WgggoXxPENHa1tzJG1oU7Vx3LWjK7jxPN3tRv5VO2/FdPSc0nqIoYPoXI67wdMGCm/sSV4XiCP7peEEDXd12kIfQDSK4zPBrbnX+YuWgWnZ2BhEOx5v729VvkNebQPT5ufkTkDjWbEFM3YB7YkNZ07mAOLYG7hFQbASHlLj3lYB84faSaPXnujIG9LMzGxAHEAqY/q0vH3S8WZiwws7587T848jcQ2sTvYB2VWDjSlK1VH1KYVeuXJwvlCG/QHg3p2Z1XbusY7OhbHNb7N+48wB4cLjp7WafqJCMG3mtV67fno/mPbb3IPdD0a6WbmBr+lTHKXeFjlGjgFu9u7ZzhmeZJX5nIzORm62g0P0fBNywiI+igaKvATeXBPXQGMsZZDij4vKXdLqGpoo2jA0zKnRNjY5qYn254omtgYqMl0W/emTHaTjphOkIahOWpY0m3m6jFrHgIox/htuWQKkFn1a1DWGMCXwjw+K9Izq1iJTdpSZTRDXwCCQa2rJDjNSCpeTXpWmm7OLXH0eBuaFLGXas13vucr9QZ0cj/rGXQ1Cka0DyUpGn85sr2g+p9/5cXZTfWWG1Vxzgqb6QLjVG9cxqUguU2mk28SW+y32SOiK3fzeUzhts+Q1psAZR/BuTPH/TtufGUJsyWqr+b6ojXJjdDC7MS21sJxSCBrW1oij0eixGhqxdD9nHONuk7VppF77sswbao4Y+b9mpEb6iLajZY5tJDOdJDVE+kprkb1lwUmjw3MjuE3+fpOhw/IOaRIWu7krqDLTEGmn2wlExr3sD66r6tJV3MsXJbvg068lKDaQPDeN4uWkP0T9Ebn03ExILDNwVr9cvnrdEF1dM9X+HZlrxOk2UzR/WjS6aRarpUSm4pEPLdzFQwc7ec0LA9OcEoRf9VvG2bI0fbQINzSHi1VFwb/oZcelGvl3X7p6KX9d0cY3gNelxj+Ar00vX8SqTl1dwx2BG5JW/YU22Q4S4lMDQaIXwPI2cikhgWwy6EItLKoooQFZVMqD9hihIGJ2huqievUCBg==)}</style>
+<rect x="372" y="5" width="14" height="12" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<text x="393" y="15" font-size="11" fill="#9A9A9A" textLength="132">sampled by the model</text>
+<rect x="549" y="5" width="14" height="12" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<text x="570" y="15" font-size="11" fill="#9A9A9A" textLength="99">message content</text>
+<rect x="693" y="5" width="14" height="12" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<text x="714" y="15" font-size="11" fill="#9A9A9A" textLength="52.8">template</text>
+<text x="4" y="51" font-size="12" fill="#F0F0F0" font-weight="700" textLength="43.2">render</text>
+<text x="4" y="66" font-size="10.5" fill="#9A9A9A" textLength="56.7">10 tokens</text>
+<rect x="116" y="40" width="60.4" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<text x="146.2" y="56" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="50.4">[gMASK]</text>
+<rect x="176.4" y="40" width="46" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<text x="199.4" y="56" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="36">&lt;sop&gt;</text>
+<rect x="222.4" y="40" width="67.6" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<text x="256.2" y="56" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="57.6">&lt;|user|&gt;</text>
+<rect x="290" y="40" width="38.8" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<text x="309.4" y="56" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="28.8">What</text>
+<rect x="328.8" y="40" width="38.8" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<text x="348.2" y="56" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="28.8">·day</text>
+<rect x="367.6" y="40" width="31.6" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<text x="383.4" y="56" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="21.6">·is</text>
+<rect x="399.2" y="40" width="31.6" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<text x="415" y="56" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="21.6">·it</text>
+<rect x="430.8" y="40" width="17.2" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<text x="439.4" y="56" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="7.2">?</text>
+<rect x="448" y="40" width="103.6" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<text x="499.8" y="56" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="93.6">&lt;|assistant|&gt;</text>
+<rect x="551.6" y="40" width="60.4" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<text x="581.8" y="56" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="50.4">&lt;think&gt;</text>
+<path d="M224.4 70V74H446V70" fill="none" stroke="#4A4A4A" stroke-width="1"/>
+<text x="335.2" y="87" font-size="11" fill="#9A9A9A" text-anchor="middle" textLength="79.2">user message</text>
+<path d="M450 70V74H610V70" fill="none" stroke="#4A4A4A" stroke-width="1"/>
+<text x="530" y="87" font-size="11" fill="#9A9A9A" text-anchor="middle" textLength="125.4">start of the answer</text>
+<text x="4" y="127" font-size="12" fill="#F0F0F0" font-weight="700" textLength="43.2">sample</text>
+<text x="4" y="142" font-size="10.5" fill="#9A9A9A" textLength="37.8">9 more</text>
+<rect x="116" y="116" width="9" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<rect x="125" y="116" width="9" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<rect x="134" y="116" width="9" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<rect x="143" y="116" width="9" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<rect x="152" y="116" width="9" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<rect x="161" y="116" width="9" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<rect x="170" y="116" width="9" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<rect x="179" y="116" width="9" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<rect x="188" y="116" width="9" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<rect x="197" y="116" width="9" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<rect x="206" y="116" width="31.6" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<text x="221.8" y="132" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="21.6">Let</text>
+<rect x="237.6" y="116" width="31.6" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<text x="253.4" y="132" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="21.6">·me</text>
+<rect x="269.2" y="116" width="53.2" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<text x="295.8" y="132" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="43.2">·check</text>
+<rect x="322.4" y="116" width="17.2" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<text x="331" y="132" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="7.2">.</text>
+<rect x="339.6" y="116" width="67.6" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<text x="373.4" y="132" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="57.6">&lt;/think&gt;</text>
+<rect x="407.2" y="116" width="89.2" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<text x="451.8" y="132" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="79.2">&lt;tool_call&gt;</text>
+<rect x="496.4" y="116" width="38.8" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<text x="515.8" y="132" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="28.8">date</text>
+<rect x="535.2" y="116" width="96.4" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<text x="583.4" y="132" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="86.4">&lt;/tool_call&gt;</text>
+<rect x="631.6" y="116" width="118" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<text x="690.6" y="132" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="108">&lt;|observation|&gt;</text>
+<path d="M118 146V150H204V146" fill="none" stroke="#4A4A4A" stroke-width="1"/>
+<text x="161" y="163" font-size="11" fill="#9A9A9A" text-anchor="middle" textLength="72.6">same tokens</text>
+<path d="M208 146V150H405.2V146" fill="none" stroke="#4A4A4A" stroke-width="1"/>
+<text x="306.6" y="163" font-size="11" fill="#9A9A9A" text-anchor="middle" textLength="59.4">reasoning</text>
+<path d="M409.2 146V150H629.6V146" fill="none" stroke="#4A4A4A" stroke-width="1"/>
+<text x="519.4" y="163" font-size="11" fill="#9A9A9A" text-anchor="middle" textLength="59.4">tool call</text>
+<path d="M633.6 146V150H747.6V146" fill="none" stroke="#4A4A4A" stroke-width="1"/>
+<text x="690.6" y="163" font-size="11" fill="#9A9A9A" text-anchor="middle" textLength="66">stop token</text>
+<text x="4" y="203" font-size="12" fill="#F0F0F0" font-weight="700" textLength="43.2">bridge</text>
+<text x="4" y="218" font-size="10.5" fill="#9A9A9A" textLength="37.8">8 more</text>
+<rect x="116" y="192" width="9" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<rect x="125" y="192" width="9" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<rect x="134" y="192" width="9" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<rect x="143" y="192" width="9" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<rect x="152" y="192" width="9" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<rect x="161" y="192" width="9" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<rect x="170" y="192" width="9" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<rect x="179" y="192" width="9" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<rect x="188" y="192" width="9" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<rect x="197" y="192" width="9" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<rect x="206" y="192" width="9" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<rect x="215" y="192" width="9" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<rect x="224" y="192" width="9" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<rect x="233" y="192" width="9" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<rect x="242" y="192" width="9" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<rect x="251" y="192" width="9" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<rect x="260" y="192" width="9" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<rect x="269" y="192" width="9" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<rect x="278" y="192" width="9" height="24" fill="#1F4A7D" stroke="#5C6066" stroke-width="1"/>
+<rect x="287" y="192" width="118" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<text x="346" y="208" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="108">&lt;tool_response&gt;</text>
+<rect x="405" y="192" width="31.6" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<text x="420.8" y="208" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="21.6">Tue</text>
+<rect x="436.6" y="192" width="38.8" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<text x="456" y="208" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="28.8">·Dec</text>
+<rect x="475.4" y="192" width="17.2" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<text x="484" y="208" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="7.2">·</text>
+<rect x="492.6" y="192" width="24.4" height="24" fill="#0D1117" stroke="#5C6066" stroke-width="1"/>
+<text x="504.8" y="208" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="14.4">22</text>
+<rect x="517" y="192" width="125.2" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<text x="579.6" y="208" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="115.2">&lt;/tool_response&gt;</text>
+<rect x="642.2" y="192" width="103.6" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<text x="694" y="208" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="93.6">&lt;|assistant|&gt;</text>
+<rect x="745.8" y="192" width="60.4" height="24" fill="#34383E" stroke="#5C6066" stroke-width="1"/>
+<text x="776" y="208" font-size="12" fill="#F0F0F0" text-anchor="middle" textLength="50.4">&lt;think&gt;</text>
+<path d="M118 222V226H285V222" fill="none" stroke="#4A4A4A" stroke-width="1"/>
+<text x="201.5" y="239" font-size="11" fill="#9A9A9A" text-anchor="middle" textLength="72.6">same tokens</text>
+<path d="M289 222V226H640.2V222" fill="none" stroke="#4A4A4A" stroke-width="1"/>
+<text x="464.6" y="239" font-size="11" fill="#9A9A9A" text-anchor="middle" textLength="72.6">tool result</text>
+<path d="M644.2 222V226H804.2V222" fill="none" stroke="#4A4A4A" stroke-width="1"/>
+<text x="724.2" y="239" font-size="11" fill="#9A9A9A" text-anchor="middle" textLength="125.4">start of the answer</text>
+</svg>

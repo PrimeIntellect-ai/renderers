@@ -1055,7 +1055,7 @@ MODEL_RENDERER_MAP: dict[str, str] = {
     "deepseek-ai/DeepSeek-V3-Base": "deepseek-v3",
     # DeepSeek R1 (reasoning).
     "deepseek-ai/DeepSeek-R1": "deepseek-r1",
-    "deepseek-ai/DeepSeek-R1-0528": "deepseek-r1",
+    "deepseek-ai/DeepSeek-R1-0528": "deepseek-r1-0528",
     # DeepSeek V4 Flash 0731 uses the repository's Python DSML encoder (the
     # tokenizer intentionally ships no Jinja chat_template).
     "deepseek-ai/DeepSeek-V4-Flash-0731": "deepseek-v4",
@@ -1413,7 +1413,7 @@ def load_tokenizer(model_name_or_path: str, *, revision: str | None = None):
 def _populate_registry():
     if RENDERER_REGISTRY:
         return
-    from renderers.deepseek_r1 import DeepSeekR1Renderer
+    from renderers.deepseek_r1 import DeepSeekR1Renderer, DeepSeekR10528Renderer
     from renderers.deepseek_v3 import DeepSeekV3Renderer
     from renderers.deepseek_v4 import DeepSeekV4Renderer
     from renderers.deepseek_v41 import DeepSeekV41Renderer
@@ -1478,6 +1478,7 @@ def _populate_registry():
             "minimax-m2": MiniMaxM2Renderer,
             "deepseek-v3": DeepSeekV3Renderer,
             "deepseek-r1": DeepSeekR1Renderer,
+            "deepseek-r1-0528": DeepSeekR10528Renderer,
             "deepseek-v4": DeepSeekV4Renderer,
             "deepseek-v4.1": DeepSeekV41Renderer,
             "hy3": Hy3Renderer,
@@ -2164,6 +2165,54 @@ def attribute_text_segments(
             pass
         out.append((tok_id, is_content))
     return AttributedTextSegments(out, has_content_attribution=True)
+
+
+def attribute_message_segments(
+    tokenizer: Tokenizer,
+    segments: "list[tuple[str, bool, int]]",
+    *,
+    overlap_is_content: bool = False,
+) -> list[tuple[int, bool, int]]:
+    """:func:`attribute_text_segments` for text that spans several messages.
+
+    Takes ``(text, is_content, msg_idx)`` and returns ``(token_id, is_content,
+    msg_idx)``. Without an :class:`OffsetTokenizer` nothing is marked as content,
+    and the message comes from decoding the tokens. If that doesn't reproduce the
+    text, every token goes to the first message.
+    """
+    segments = [segment for segment in segments if segment[0]]
+    if not segments:
+        return []
+    text = "".join(segment[0] for segment in segments)
+    offset_tokenizer = _get_offset_tokenizer(tokenizer)
+    if offset_tokenizer is None:
+        token_ids = tokenizer.encode(text, add_special_tokens=False)
+        offsets = _infer_offsets_from_decode(tokenizer, token_ids, text)
+        if offsets is None:
+            first = next((idx for _, _, idx in segments if idx >= 0), -1)
+            return [(token_id, False, first) for token_id in token_ids]
+    else:
+        encoding = offset_tokenizer(
+            text, add_special_tokens=False, return_offsets_mapping=True
+        )
+        token_ids, offsets = encoding["input_ids"], encoding["offset_mapping"]
+
+    spans: list[tuple[int, int, bool, int]] = []
+    position = 0
+    for segment, is_content, idx in segments:
+        spans.append((position, position + len(segment), is_content, idx))
+        position += len(segment)
+
+    out: list[tuple[int, bool, int]] = []
+    for token_id, (start, end) in zip(token_ids, offsets):
+        # The segment of the token's first character, or the first content it touches.
+        owner = next((s for s in spans if s[0] <= start < s[1]), spans[-1])
+        if overlap_is_content:
+            touched = (s for s in spans if s[2] and s[0] < end and start < s[1])
+            owner = next(touched, owner)
+        is_content = owner[2] and offset_tokenizer is not None
+        out.append((token_id, is_content, owner[3]))
+    return out
 
 
 def reject_assistant_in_extension(new_messages: list[Message]) -> bool:

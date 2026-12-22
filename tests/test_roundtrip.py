@@ -166,7 +166,7 @@ async def test_reference_continuation_after_tool_dispatch(case):
     }
     if result["reasoning_content"]:
         assistant["reasoning_content"] = result["reasoning_content"]
-    if case.resolved_renderer in {"deepseek-v3", "deepseek-r1"}:
+    if case.resolved_renderer == "deepseek-v3":
         assistant["content"] = None
         assistant["tool_calls"][0]["function"]["arguments"] = json.dumps(arguments)
     messages += [

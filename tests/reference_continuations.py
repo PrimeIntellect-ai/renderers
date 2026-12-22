@@ -54,8 +54,8 @@ def reference_continuation(tok, case, kwargs, messages, tools, *, calls=0):
             }
             for index, city in enumerate(["Tokyo", "Berlin"][:calls])
         ]
-        if case.resolved_renderer in {"deepseek-v3", "deepseek-r1"}:
-            # These upstream templates require null content and JSON strings.
+        if case.resolved_renderer == "deepseek-v3":
+            # V3's template renders calls only for null content.
             assistant["content"] = None
             for call in assistant["tool_calls"]:
                 fn = call["function"]

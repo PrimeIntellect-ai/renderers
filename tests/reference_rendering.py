@@ -419,6 +419,28 @@ def _render_hugging_face(
     return list(result)
 
 
+def _render_json_arguments(
+    tokenizer: Any,
+    messages: list[dict[str, Any]],
+    **kwargs: Any,
+) -> list[int]:
+    """For templates that concatenate message fields and so need strings.
+
+    Tool-call arguments are passed as JSON text and null content as "".
+    """
+    messages = copy.deepcopy(messages)
+    for message in messages:
+        if message.get("content") is None:
+            message["content"] = ""
+        for call in message.get("tool_calls") or []:
+            function = call["function"]
+            if not isinstance(function["arguments"], str):
+                function["arguments"] = json.dumps(
+                    function["arguments"], ensure_ascii=False
+                )
+    return _render_hugging_face(tokenizer, messages, **kwargs)
+
+
 def _render_deepseek_v4(
     tokenizer: Any,
     messages: list[dict[str, Any]],
@@ -605,6 +627,7 @@ def _render_harmony(
 REFERENCE_ORACLES: Mapping[str, ReferenceOracle] = MappingProxyType(
     {
         "hugging-face": ReferenceOracle("hugging-face", _render_hugging_face),
+        "json-arguments": ReferenceOracle("json-arguments", _render_json_arguments),
         "deepseek-v4": ReferenceOracle("deepseek-v4", _render_deepseek_v4),
         "harmony": ReferenceOracle("harmony", _render_harmony),
     }
@@ -615,11 +638,13 @@ DEFAULT_REFERENCE_ORACLE = "hugging-face"
 
 RENDERER_ORACLE_ROUTES: Mapping[str, str] = MappingProxyType(
     {
+        "deepseek-r1": "json-arguments",
+        "deepseek-r1-0528": "json-arguments",
         "deepseek-v4": "deepseek-v4",
         "gpt-oss": "harmony",
     }
 )
-"""Renderer families whose canonical reference is not a Jinja template."""
+"""Renderer families whose reference is not the plain Jinja template."""
 
 
 def reference_oracle_for_renderer(renderer_name: str) -> str:

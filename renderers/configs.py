@@ -1040,13 +1040,22 @@ class DeepSeekR1RendererConfig(BaseRendererConfig):
     knob (thinking is not optional). With ``thinking_retention=None`` the
     resolved bridge policy is ``"template"``; explicit ``"tool_cycle"`` /
     ``"all"`` are bridge-policy overrides. Applies to full
-    ``deepseek-ai/DeepSeek-R1`` / ``-R1-0528``
-    — NOT the R1-Distill-Qwen/Llama models, which use those base
-    tokenizers and route to the Qwen3 / Llama-3 renderers.
+    ``deepseek-ai/DeepSeek-R1``, not to the R1-Distill-Qwen/Llama models, which
+    use those base tokenizers.
     """
 
     name: Literal["deepseek-r1"] = "deepseek-r1"
     _template_fields = frozenset()
+
+
+class DeepSeekR10528RendererConfig(BaseRendererConfig):
+    """DeepSeek-R1-0528 renderer config (reasoning).
+
+    Unlike R1's, its template does not open the think block in the generation
+    prompt; the model writes ``<think>`` itself. It has no kwargs.
+    """
+
+    name: Literal["deepseek-r1-0528"] = "deepseek-r1-0528"
 
 
 class DeepSeekV4RendererConfig(BaseRendererConfig):
@@ -1210,6 +1219,7 @@ RendererConfig = Annotated[
         Nemotron35RendererConfig,
         DeepSeekV3RendererConfig,
         DeepSeekR1RendererConfig,
+        DeepSeekR10528RendererConfig,
         DeepSeekV4RendererConfig,
         DeepSeekV41RendererConfig,
         Intellect4RendererConfig,
@@ -1266,6 +1276,7 @@ _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
     "nemotron-3.5": Nemotron35RendererConfig,
     "deepseek-v3": DeepSeekV3RendererConfig,
     "deepseek-r1": DeepSeekR1RendererConfig,
+    "deepseek-r1-0528": DeepSeekR10528RendererConfig,
     "deepseek-v4": DeepSeekV4RendererConfig,
     "deepseek-v4.1": DeepSeekV41RendererConfig,
     "intellect-4": Intellect4RendererConfig,
@@ -1298,6 +1309,7 @@ def config_from_name(name: str) -> BaseRendererConfig | None:
 __all__ = [
     "AutoRendererConfig",
     "BaseRendererConfig",
+    "DeepSeekR10528RendererConfig",
     "DeepSeekR1RendererConfig",
     "DeepSeekV3RendererConfig",
     "DeepSeekV4RendererConfig",

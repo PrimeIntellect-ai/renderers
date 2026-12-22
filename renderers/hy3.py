@@ -30,14 +30,13 @@ from typing import Any
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
+    attribute_message_segments,
     Message,
     ParsedResponse,
     RenderedTokens,
     ToolSpec,
     Tokenizer,
     _content_mask_or_empty,
-    _get_offset_tokenizer,
-    _infer_offsets_from_decode,
     attribute_text_segments,
     extract_message_tool_names,
     reject_assistant_in_extension,
@@ -238,73 +237,6 @@ class Hy3Renderer:
         )
         return s
 
-    def _attribute_segments(
-        self, segments: list[tuple[str, bool, int]]
-    ) -> list[tuple[int, bool, int]]:
-        """Tokenize concatenated ``(text, is_content, msg_idx)`` segments as one
-        BPE pass, attributing each token to its source segment via offset
-        mapping. Generalises :func:`attribute_text_segments` with a message
-        index — needed where a system blob abuts the tools block with no
-        special-token boundary between them.
-        """
-        segments = [s for s in segments if s[0]]
-        if not segments:
-            return []
-        full_text = "".join(text for text, _, _ in segments)
-        offset_tokenizer = _get_offset_tokenizer(self._tokenizer)
-        if offset_tokenizer is None:
-            token_ids = self._encode(full_text)
-            offsets = _infer_offsets_from_decode(
-                self._tokenizer,
-                token_ids,
-                full_text,
-            )
-            if offsets is None:
-                # Token IDs remain exact even when a lossy decoder prevents
-                # reconstructing boundaries. Associate the opaque joined run
-                # with a contributing caller system message rather than
-                # silently classifying its body as global scaffold.
-                fallback_idx = next(
-                    (msg_idx for text, _, msg_idx in segments if text and msg_idx >= 0),
-                    -1,
-                )
-                return [(token_id, False, fallback_idx) for token_id in token_ids]
-            has_content_attribution = False
-        else:
-            encoding = offset_tokenizer(
-                full_text,
-                add_special_tokens=False,
-                return_offsets_mapping=True,
-            )
-            token_ids = list(encoding["input_ids"])
-            offsets = list(encoding["offset_mapping"])
-            has_content_attribution = True
-
-        spans: list[tuple[int, int, bool, int]] = []
-        pos = 0
-        for text, is_content, msg_idx in segments:
-            spans.append((pos, pos + len(text), is_content, msg_idx))
-            pos += len(text)
-        total_len = pos
-
-        out: list[tuple[int, bool, int]] = []
-        last = (
-            spans[-1][2] if has_content_attribution else False,
-            spans[-1][3],
-        )
-        for tok_id, (start, _end) in zip(token_ids, offsets):
-            attr = last
-            if start < total_len:
-                for seg_start, seg_end, seg_is_content, seg_idx in spans:
-                    if seg_start <= start < seg_end:
-                        attr = (
-                            seg_is_content if has_content_attribution else False,
-                            seg_idx,
-                        )
-                        break
-            out.append((tok_id, attr[0], attr[1]))
-        return out
-
     # ── render ───────────────────────────────────────────────────────
 
     def render(
@@ -355,7 +287,9 @@ class Hy3Renderer:
                 content_mask.append(is_content)
 
         def emit_attributed(segments: list[tuple[str, bool, int]]) -> None:
-            for tok_id, is_content, msg_idx in self._attribute_segments(segments):
+            for tok_id, is_content, msg_idx in attribute_message_segments(
+                self._tokenizer, segments
+            ):
                 tokens.append(tok_id)
                 indices.append(msg_idx)
                 sampled.append(False)

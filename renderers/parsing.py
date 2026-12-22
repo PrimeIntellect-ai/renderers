@@ -26,7 +26,7 @@ from renderers.base import (
     ToolCallParseStatus,
     ToolSpec,
 )
-from renderers.reasoning import scan_reasoning
+from renderers.reasoning import ReasoningBoundary, scan_reasoning
 from renderers.tagged import (
     DEEPSEEK_V4_GRAMMAR,
     GLM_GRAMMAR,
@@ -211,17 +211,23 @@ def parse_qwen3(
     tool_call_end_id: int,
     reasoning_end_id: int | None = None,
     prefilled_thinking: bool = False,
+    has_reasoning: bool = True,
 ) -> ParsedResponse:
-    """Parse Qwen3 completion tokens. Hermes-style JSON tool calls."""
+    """Parse Qwen3 completion tokens. Hermes-style JSON tool calls.
+
+    Without ``has_reasoning``, think tags are ordinary content.
+    """
     ids = _strip_stop_tokens(token_ids, stop_ids)
-    boundary = scan_reasoning(
-        tokenizer,
-        ids,
-        prefilled=prefilled_thinking,
-        close_id=reasoning_end_id,
-        tool_start_id=tool_call_id,
-        tool_start_closes_reasoning=True,
-    )
+    boundary = ReasoningBoundary(False, None)
+    if has_reasoning:
+        boundary = scan_reasoning(
+            tokenizer,
+            ids,
+            prefilled=prefilled_thinking,
+            close_id=reasoning_end_id,
+            tool_start_id=tool_call_id,
+            tool_start_closes_reasoning=True,
+        )
     if boundary.is_open:
         return ParsedResponse(
             content="", reasoning_content=boundary.text, reasoning_complete=False

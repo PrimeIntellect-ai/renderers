@@ -27,6 +27,8 @@ product in `tests/test_parity.py`.
 | Renderer | Config class | Template fields | Renderer-only fields |
 | --- | --- | --- | --- |
 | Qwen3 | `Qwen3RendererConfig` | `enable_thinking` | - |
+| Qwen3 / Qwen3-Next Instruct-2507 | `Qwen3Instruct2507RendererConfig` | - | - |
+| Qwen3 / Qwen3-Next Thinking-2507 | `Qwen3Thinking2507RendererConfig` | - | - |
 | PrimeIntellect Qwen3 | `PrimeQwen3RendererConfig` | - | - |
 | Qwen3.5 | `Qwen35RendererConfig` | `enable_thinking`, `add_vision_id` | `image_cache_max` |
 | Qwen3.6 | `Qwen36RendererConfig` | `enable_thinking`, `add_vision_id`, `preserve_thinking` | `image_cache_max` |

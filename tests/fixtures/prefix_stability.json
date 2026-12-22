@@ -219,6 +219,26 @@
       "reason": "A later user query removes earlier reasoning, even when thinking generation is disabled."
     },
     {
+      "id": "qwen3-instruct-2507-default",
+      "model": "Qwen/Qwen3-4B-Instruct-2507",
+      "config": {
+        "name": "qwen3-instruct-2507"
+      },
+      "scenario": "later-user-with-reasoning",
+      "stable": true,
+      "reason": "Stable control: these tokens must remain a prefix."
+    },
+    {
+      "id": "qwen3-thinking-2507-default",
+      "model": "Qwen/Qwen3-4B-Thinking-2507",
+      "config": {
+        "name": "qwen3-thinking-2507"
+      },
+      "scenario": "later-user-with-reasoning",
+      "stable": false,
+      "reason": "A later user query removes earlier reasoning."
+    },
+    {
       "id": "prime-qwen3-default",
       "model": "PrimeIntellect/Qwen3-0.6B",
       "config": {

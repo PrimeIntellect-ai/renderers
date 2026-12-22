@@ -95,6 +95,8 @@ MODEL_CATALOG = (
         bridge=True,
         extra_suites={"tool-arg-types", "disabled-thinking"},
     ),
+    _model("Qwen/Qwen3-4B-Instruct-2507", bridge=True),
+    _model("Qwen/Qwen3-4B-Thinking-2507", bridge=True),
     _model(
         "PrimeIntellect/Qwen3-0.6B",
         bridge=True,

@@ -511,90 +511,88 @@ def _harmony_messages(
             conversation_start_date or datetime.now().strftime("%Y-%m-%d")
         )
     )
+    # Only a leading system or developer message joins the tools.
+    first = 1 if messages[0]["role"] in {"system", "developer"} else 0
+    instructions = messages[0].get("content") if first else None
     out = [Message.from_role_and_content(Role.SYSTEM, system)]
-    first_system = next(
-        (
-            index
-            for index, message in enumerate(messages)
-            if message["role"] == "system"
-        ),
-        None,
-    )
-    if first_system is not None or tools:
+    if instructions or tools:
         developer = DeveloperContent.new()
-        if first_system is not None and messages[first_system].get("content"):
-            developer = developer.with_instructions(messages[first_system]["content"])
+        if instructions:
+            developer = developer.with_instructions(instructions)
         if tools:
             developer = developer.with_function_tools(
                 [_harmony_tool_description(tool) for tool in tools]
             )
         out.append(Message.from_role_and_content(Role.DEVELOPER, developer))
 
-    for index, message in enumerate(messages):
-        if index == first_system:
-            continue
+    called: dict[str, str] = {}
+    for message in messages[first:]:
         role = message["role"]
         content = message.get("content") or ""
         if role == "user":
             out.append(Message.from_role_and_content(Role.USER, content))
-            continue
-        if role in {"system", "developer"}:
-            developer = DeveloperContent.new().with_instructions(content)
-            out.append(Message.from_role_and_content(Role.DEVELOPER, developer))
-            continue
-        if role == "tool":
-            name = message.get("name") or "unknown"
-            if not name.startswith("functions."):
-                name = f"functions.{name}"
-            tool_message = Message.from_author_and_content(
-                Author.new(Role.TOOL, name), content
-            )
-            out.append(
-                tool_message.with_recipient("assistant").with_channel("commentary")
-            )
-            continue
-        if role != "assistant":
-            raise AssertionError(f"Harmony oracle does not support role={role!r}")
-
-        tool_calls = message.get("tool_calls") or []
-        later_final = any(
-            later.get("role") == "assistant"
-            and not later.get("tool_calls")
-            and bool(later.get("content"))
-            for later in messages[index + 1 :]
-        )
-        reasoning = message.get("reasoning_content")
-        if reasoning and tool_calls and not later_final:
-            out.append(
-                Message.from_role_and_content(Role.ASSISTANT, reasoning).with_channel(
-                    "analysis"
-                )
-            )
-        if content:
-            out.append(
-                Message.from_role_and_content(Role.ASSISTANT, content).with_channel(
-                    "commentary" if tool_calls else "final"
-                )
-            )
-        for tool_call in tool_calls:
-            fn = tool_call.get("function", tool_call)
-            arguments = fn.get("arguments", {})
-            if not isinstance(arguments, str):
-                arguments = json.dumps(arguments, ensure_ascii=False)
-            name = fn.get("name", "")
+        elif role in {"system", "developer"}:
+            if message.get("content") is not None:
+                developer = DeveloperContent.new().with_instructions(content)
+                out.append(Message.from_role_and_content(Role.DEVELOPER, developer))
+        elif role == "tool":
+            name = message.get("name") or called.get(message.get("tool_call_id") or "")
+            name = name or called.get("", "unknown")
             if not name.startswith("functions."):
                 name = f"functions.{name}"
             out.append(
-                Message.from_role_and_content(Role.ASSISTANT, arguments)
+                Message.from_author_and_content(Author.new(Role.TOOL, name), content)
+                .with_recipient("assistant")
                 .with_channel("commentary")
-                .with_recipient(name)
-                .with_content_type("json")
             )
-        if not content and not tool_calls and not reasoning:
-            out.append(
-                Message.from_role_and_content(Role.ASSISTANT, "").with_channel("final")
+        elif role != "assistant":
+            raise AssertionError(f"Harmony oracle does not support role={role!r}")
+        else:
+            tool_calls = message.get("tool_calls") or []
+            reasoning = next(
+                (
+                    message[key]
+                    for key in ("reasoning_content", "thinking", "reasoning")
+                    if message.get(key) is not None
+                ),
+                None,
             )
-    return out
+            if reasoning:
+                out.append(
+                    Message.from_role_and_content(
+                        Role.ASSISTANT, reasoning
+                    ).with_channel("analysis")
+                )
+            if content or not (reasoning or tool_calls):
+                out.append(
+                    Message.from_role_and_content(Role.ASSISTANT, content).with_channel(
+                        "commentary" if tool_calls else "final"
+                    )
+                )
+            for tool_call in tool_calls:
+                fn = tool_call.get("function", tool_call)
+                arguments = fn.get("arguments", {})
+                if not isinstance(arguments, str):
+                    arguments = json.dumps(arguments, ensure_ascii=False)
+                name = fn.get("name", "")
+                called[tool_call.get("id") or ""] = called[""] = name
+                if not name.startswith("functions."):
+                    name = f"functions.{name}"
+                out.append(
+                    Message.from_role_and_content(Role.ASSISTANT, arguments)
+                    .with_channel("commentary")
+                    .with_recipient(name)
+                    .with_content_type("json")
+                )
+
+    # vLLM's auto_drop_analysis_messages: an answer ends the need for reasoning.
+    # The library does so only up to the first answer.
+    answers = [i for i, message in enumerate(out) if message.channel == "final"]
+    return [
+        message
+        for i, message in enumerate(out)
+        if message.channel != "analysis" or not answers or i > answers[-1]
+    ]
 
 
 def _render_harmony(

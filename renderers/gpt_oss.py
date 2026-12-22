@@ -1,24 +1,20 @@
-"""GptOssRenderer — adapter over OpenAI's harmony reference encoder.
+"""GptOssRenderer — OpenAI's harmony format (channel-based, no BOS).
 
-Wire format: harmony (channel-based, no BOS). The official renderer ships
-in the ``openai-harmony`` package — vLLM uses it directly, so matching
-its output guarantees byte-identical tokens with vLLM's serving path
-(and with what the model was trained on).
+The reference is OpenAI's ``openai-harmony`` package, and vLLM for how a chat
+request becomes harmony messages. The package renders the system and developer
+messages at the start, with the tools as TypeScript. This module writes all
+other messages itself, one ``<|start|>…<|message|>…<|end|>`` block each::
 
-This renderer is a thin adapter that:
+    system or developer   developer, ``# Instructions`` and the text
+    user                  user
+    reasoning             assistant, analysis channel
+    assistant text        assistant, final channel (commentary before a call)
+    tool call             assistant to=functions.<name>, commentary channel
+    tool result           functions.<name> to=assistant, commentary channel
 
-  - converts each ``RendererMessage`` to one or more ``openai_harmony``
-    messages (assistant tool_calls split into per-call ASSISTANT messages
-    with channel=commentary and recipient=functions.<name>; tool results
-    routed via TOOL author + recipient=assistant)
-  - prepends the canonical SystemContent preamble (model identity,
-    knowledge cutoff, current date, reasoning_effort, channel config)
-    when ``use_system_prompt`` is set — matches HF's apply_chat_template
-    behaviour, which the model was trained against
-  - renders one harmony message at a time via ``enc.render(m)`` so each
-    token can be attributed to its source caller index. ``enc.render``
-    is byte-identical to ``enc.render_conversation`` when concatenated;
-    verified empirically.
+Writing the headers here also makes them independent of the installed package:
+vLLM's fork, ``oss-harmony``, replaces the module ``openai_harmony`` and puts
+the recipient of a tool call after the channel.
 
 Special tokens
 --------------
@@ -34,7 +30,9 @@ Special tokens
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from openai_harmony import (
@@ -55,10 +53,8 @@ from renderers.base import (
     RenderedTokens,
     ToolSpec,
     Tokenizer,
-    _content_mask_or_empty,
     extract_message_tool_names,
     message_reasoning,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
@@ -66,7 +62,7 @@ from renderers.base import (
 )
 from renderers.configs import GptOssRendererConfig
 from renderers.parsing import harmony_blocks, parse_gpt_oss
-from renderers.stream import TokenRenderer
+from renderers.stream import TokenRenderer, TokenStream
 
 
 def _reasoning_effort(effort: str | None) -> ReasoningEffort:
@@ -83,23 +79,27 @@ def _reasoning_effort(effort: str | None) -> ReasoningEffort:
 
 
 def _content_text(content: Any) -> str:
-    """Flatten content (string or list of parts) to plain text."""
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
+    """The text of a message. Reasoning parts are not part of it."""
     if isinstance(content, list):
-        out = []
-        for p in content:
-            if not isinstance(p, dict):
-                continue
-            ptype = p.get("type")
-            if ptype == "text":
-                out.append(p.get("text", ""))
-            elif ptype == "thinking":
-                out.append(p.get("thinking", ""))
-        return "".join(out)
-    return str(content)
+        return "".join(
+            part.get("text") or ""
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return "" if content is None else str(content)
+
+
+def _is_final(msg: Message) -> bool:
+    """Whether this is an answer to the user, on the final channel."""
+    return (
+        msg.get("role") == "assistant"
+        and not msg.get("tool_calls")
+        and (bool(_content_text(msg.get("content"))) or not message_reasoning(msg))
+    )
+
+
+def _function_name(name: str) -> str:
+    return name if name.startswith("functions.") else f"functions.{name}"
 
 
 def _tool_to_description(tool: ToolSpec) -> ToolDescription:
@@ -169,93 +169,7 @@ class GptOssRenderer(TokenRenderer):
         self._message = self._token_id("<|message|>")
         self._constrain = self._token_id("<|constrain|>")
 
-    # ── token utilities ──────────────────────────────────────────────────────
-
-    def _prefix_content_mask(
-        self,
-        prefix_tokens: list[int],
-        first_system_idx: int | None,
-        messages: list[Message],
-        tools: list[ToolSpec] | None,
-    ) -> list[bool]:
-        """Per-token is_content mask over the rendered system+developer prefix.
-
-        Harmony's prefix is one opaque block. The caller's system content
-        lands inside the developer message as ``# Instructions\\n\\n{content}``.
-        To attribute body bytes back, we render the same prefix with empty
-        instructions and diff: the unique-to-with-instructions span is the
-        body region. Falls back to all-False (whole prefix scaffold) if
-        the caller didn't supply a system message — there's no body to
-        attribute in that case.
-        """
-        n = len(prefix_tokens)
-        mask = [False] * n
-        if first_system_idx is None:
-            return mask
-        instructions = _content_text(messages[first_system_idx].get("content"))
-        if not instructions:
-            return mask
-
-        # Build the same prefix with empty instructions.
-        empty_prefix_msgs: list[HarmonyMessage] = []
-        if self.config.use_system_prompt:
-            sys_content = SystemContent.new().with_reasoning_effort(
-                self._reasoning_effort_enum
-            )
-            sys_content = sys_content.with_conversation_start_date(
-                self._conversation_start_date_resolved
-            )
-            if self.config.knowledge_cutoff is not None:
-                sys_content = sys_content.with_knowledge_cutoff(
-                    self.config.knowledge_cutoff
-                )
-            if self.config.model_identity is not None:
-                sys_content = sys_content.with_model_identity(
-                    self.config.model_identity
-                )
-            empty_prefix_msgs.append(
-                HarmonyMessage.from_role_and_content(Role.SYSTEM, sys_content)
-            )
-        dev = DeveloperContent.new()
-        if tools:
-            dev = dev.with_function_tools([_tool_to_description(t) for t in tools])
-        empty_prefix_msgs.append(
-            HarmonyMessage.from_role_and_content(Role.DEVELOPER, dev)
-        )
-        try:
-            empty_tokens = self._enc.render_conversation(
-                Conversation.from_messages(empty_prefix_msgs)
-            )
-        except Exception:
-            return mask
-
-        # Longest common prefix.
-        i_start = 0
-        n_empty = len(empty_tokens)
-        while (
-            i_start < min(n, n_empty)
-            and prefix_tokens[i_start] == empty_tokens[i_start]
-        ):
-            i_start += 1
-        # Longest common suffix.
-        j_full = n
-        j_empty = n_empty
-        while (
-            j_full > i_start
-            and j_empty > i_start
-            and prefix_tokens[j_full - 1] == empty_tokens[j_empty - 1]
-        ):
-            j_full -= 1
-            j_empty -= 1
-        # Tokens [i_start:j_full] in prefix_tokens are unique to the
-        # with-instructions render — that's the body span (includes the
-        # ``# Instructions\n\n`` scaffolding header, which the substring
-        # match in the body-decode test ignores).
-        for k in range(i_start, j_full):
-            mask[k] = True
-        return mask
-
-    # ── public interface ─────────────────────────────────────────────────────
+    # ── render ───────────────────────────────────────────────────────────────
 
     def render(
         self,
@@ -267,174 +181,178 @@ class GptOssRenderer(TokenRenderer):
         if not messages:
             raise ValueError("No messages provided.")
 
-        tokens: list[int] = []
-        indices: list[int] = []
-        sampled: list[bool] = []
-        content_mask: list[bool] = []
+        out = self._stream()
+        first = 1 if messages[0].get("role") in ("system", "developer") else 0
+        instructions = _content_text(messages[0].get("content")) if first else ""
+        self._add_preamble(out, instructions, tools, index=first - 1)
 
-        def emit(
-            ids: list[int], msg_idx: int, *, is_sampled: bool, is_content: bool
-        ) -> None:
-            tokens.extend(ids)
-            indices.extend([msg_idx] * len(ids))
-            sampled.extend([is_sampled] * len(ids))
-            content_mask.extend([is_content] * len(ids))
+        # A final answer makes the reasoning before it, and its own, obsolete.
+        keep_from = 0
+        if self.config.auto_drop_analysis:
+            for i, msg in enumerate(messages):
+                if _is_final(msg):
+                    keep_from = i + 1
+        names = extract_message_tool_names(messages)
+        called = None  # names a result without an ID, as the chat template does
+        for i, msg in enumerate(messages[first:], start=first):
+            name = names[i] or called
+            self._add_message(out, msg, i, name, keep_reasoning=i >= keep_from)
+            for call in msg.get("tool_calls") or []:
+                called = (call.get("function") or call).get("name")
 
-        def emit_harmony_message(
-            hm_ids: list[int], msg_idx: int, *, is_assistant: bool
-        ) -> None:
-            """Emit one harmony-rendered message.
+        if add_generation_prompt:
+            out.ids(self._generation_prompt_ids())
+        elif _is_final(messages[-1]):
+            # ``render_conversation_for_training`` marks the end like this.
+            out.token_ids[-1] = self._return
+        return out.rendered(messages)
 
-            Layout: ``<|start|> role [' to=' recipient] [<|channel|> name]
-            <|message|> body (<|end|> | <|return|> | <|call|>)``.
+    def _stream(self, previous_ids: list[int] | None = None) -> TokenStream:
+        encode = partial(self._enc.encode, disallowed_special=())
+        return TokenStream(self._tokenizer, previous_ids or (), encode=encode)
 
-            The model writes a whole assistant message, header included. The
-            caller takes the part that the generation prompt wrote out of the
-            masks. On other roles nothing is sampled and only the body is
-            content.
-            """
-            if is_assistant:
-                emit(hm_ids, msg_idx, is_sampled=True, is_content=True)
-                return
-            try:
-                body_start = hm_ids.index(self._message) + 1
-            except ValueError:
-                body_start = len(hm_ids)
-            body_end = len(hm_ids)
-            if body_end > body_start and hm_ids[-1] in {
-                self._end,
-                self._return,
-                self._call,
-            }:
-                body_end -= 1
-            for part, is_content in (
-                (hm_ids[:body_start], False),
-                (hm_ids[body_start:body_end], True),
-                (hm_ids[body_end:], False),
-            ):
-                emit(part, msg_idx, is_sampled=False, is_content=is_content)
-
-        # ── Build harmony prefix (system + developer) ───────────────────
-        # When tools are present, harmony's conversation-level renderer
-        # injects a channel-routing line into the SystemContent block
-        # (``Calls to these tools must go to the commentary channel:
-        # 'functions'.``). Per-message ``enc.render`` doesn't know about
-        # the surrounding tool namespaces, so we render the prefix via
-        # ``render_conversation`` to pick that up correctly.
-        first_system_idx = next(
-            (i for i, m in enumerate(messages) if m.get("role") == "system"),
-            None,
-        )
-        prefix_msgs: list[HarmonyMessage] = []
-        if self.config.use_system_prompt:
-            sys_content = SystemContent.new().with_reasoning_effort(
-                self._reasoning_effort_enum
+    def _add_preamble(
+        self,
+        out: TokenStream,
+        instructions: str,
+        tools: list[ToolSpec] | None,
+        index: int,
+    ) -> None:
+        """Add the system message, and the first developer message if there is one."""
+        ids = self._preamble_ids(instructions, tools)
+        start = len(out.token_ids)
+        out.ids(ids, index)
+        if instructions:
+            # What an empty message doesn't have is the caller's text.
+            empty = self._preamble_ids("", tools, developer=True)
+            before = len(os.path.commonprefix([ids, empty]))
+            after = len(
+                os.path.commonprefix([ids[before:][::-1], empty[before:][::-1]])
             )
-            sys_content = sys_content.with_conversation_start_date(
-                self._conversation_start_date_resolved
+            for k in range(start + before, start + len(ids) - after):
+                out.is_content[k] = True
+
+    def _preamble_ids(
+        self,
+        instructions: str,
+        tools: list[ToolSpec] | None,
+        *,
+        developer: bool = False,
+    ) -> list[int]:
+        messages: list[HarmonyMessage] = []
+        if self.config.use_system_prompt:
+            system = (
+                SystemContent.new()
+                .with_reasoning_effort(self._reasoning_effort_enum)
+                .with_conversation_start_date(self._conversation_start_date_resolved)
             )
             if self.config.knowledge_cutoff is not None:
-                sys_content = sys_content.with_knowledge_cutoff(
-                    self.config.knowledge_cutoff
-                )
+                system = system.with_knowledge_cutoff(self.config.knowledge_cutoff)
             if self.config.model_identity is not None:
-                sys_content = sys_content.with_model_identity(
-                    self.config.model_identity
-                )
-            prefix_msgs.append(
-                HarmonyMessage.from_role_and_content(Role.SYSTEM, sys_content)
-            )
-        if first_system_idx is not None or tools:
-            dev = DeveloperContent.new()
-            if first_system_idx is not None:
-                instructions = _content_text(messages[first_system_idx].get("content"))
-                if instructions:
-                    dev = dev.with_instructions(instructions)
+                system = system.with_model_identity(self.config.model_identity)
+            messages.append(HarmonyMessage.from_role_and_content(Role.SYSTEM, system))
+        if instructions or tools or developer:
+            content = DeveloperContent.new()
+            if instructions:
+                content = content.with_instructions(instructions)
             if tools:
-                dev = dev.with_function_tools([_tool_to_description(t) for t in tools])
-            prefix_msgs.append(
-                HarmonyMessage.from_role_and_content(Role.DEVELOPER, dev)
-            )
-
-        if prefix_msgs:
-            prefix_tokens = self._enc.render_conversation(
-                Conversation.from_messages(prefix_msgs)
-            )
-            # Attribute the whole prefix block to first_system_idx if the
-            # caller supplied a system message (so its content has *some*
-            # caller-relative attribution); otherwise to -1 (pure scaffolding).
-            # The whole prefix is pure template scaffolding — never sampled.
-            prefix_origin = first_system_idx if first_system_idx is not None else -1
-            # Compute the body-token span inside the prefix by diffing
-            # against the same render with empty developer instructions.
-            # Tokens unique to the with-instructions render are the body
-            # span (``# Instructions\n\n{caller_system_content}``). Marking
-            # those is_content=True so the caller's system text is
-            # recoverable from ``content_token_spans_by_role()["system"]``.
-            # The scaffolding ``# Instructions\n\n`` prefix bleeds into
-            # the body run; consumers reading the body do a substring
-            # check rather than expecting an exact match.
-            prefix_content_mask = self._prefix_content_mask(
-                prefix_tokens, first_system_idx, messages, tools
-            )
-            for tid, is_content in zip(prefix_tokens, prefix_content_mask):
-                tokens.append(tid)
-                indices.append(prefix_origin)
-                sampled.append(False)
-                content_mask.append(is_content)
-
-        # ── Iterate the rest of the messages ────────────────────────────
-        last_idx = len(messages) - 1
-        for i, msg in enumerate(messages):
-            if i == first_system_idx:
-                continue  # already emitted as developer
-            is_assistant = msg.get("role") == "assistant"
-            preserve_thinking = is_assistant and self._should_emit_analysis(messages, i)
-            start = len(tokens)
-            for hm in self._to_harmony_messages(
-                msg, preserve_thinking=preserve_thinking
-            ):
-                emit_harmony_message(self._enc.render(hm), i, is_assistant=is_assistant)
-            if is_assistant:
-                unmark_prefill(
-                    self._tokenizer,
-                    self._generation_prompt_ids(),
-                    tokens,
-                    start,
-                    sampled,
-                    content_mask,
+                content = content.with_function_tools(
+                    [_tool_to_description(t) for t in tools]
                 )
+            messages.append(
+                HarmonyMessage.from_role_and_content(Role.DEVELOPER, content)
+            )
+        if not messages:
+            return []
+        # Rendered together: the system message has a line that depends on the tools.
+        return self._enc.render_conversation(Conversation.from_messages(messages))
 
-        # When the conversation ends on an assistant final-channel turn,
-        # ``apply_chat_template`` (and ``render_conversation_for_training``)
-        # close it with ``<|return|>`` instead of ``<|end|>`` to mark the
-        # final assistant turn as terminal. Per-message rendering always
-        # uses ``<|end|>``, so patch it here when applicable. The sampled
-        # bit on the terminator slot stays True — both ``<|end|>`` and
-        # ``<|return|>`` are stop signals the model emits.
-        if (
-            not add_generation_prompt
-            and last_idx >= 0
-            and messages[last_idx].get("role") == "assistant"
-            and tokens
-            and tokens[-1] == self._end
-            and not (messages[last_idx].get("tool_calls"))
-        ):
-            tokens[-1] = self._return
+    def _add_message(
+        self,
+        out: TokenStream,
+        msg: Message,
+        index: int,
+        tool_name: str | None,
+        *,
+        keep_reasoning: bool = False,
+    ) -> None:
+        role = msg.get("role")
+        text = _content_text(msg.get("content"))
+        if role == "assistant":
+            self._add_assistant(out, msg, index, keep_reasoning=keep_reasoning)
+        elif role == "user":
+            self._add_block(out, "user", text, index)
+        elif role in ("system", "developer"):
+            if text or isinstance(msg.get("content"), str):
+                self._add_block(out, "developer", f"# Instructions\n\n{text}", index)
+        elif role == "tool":
+            author = _function_name(tool_name or "unknown")
+            header = f"{author} to=assistant"
+            self._add_block(out, header, text, index, channel="commentary")
+        else:
+            raise ValueError(f"Unknown message role: {role!r}")
 
-        # ── Generation prompt: <|start|>assistant<|channel|>analysis<|message|>
-        # Pure template scaffolding the model continues from — never sampled.
-        if add_generation_prompt:
-            emit(self._generation_prompt_ids(), -1, is_sampled=False, is_content=False)
-
-        return RenderedTokens(
-            token_ids=tokens,
-            message_indices=indices,
-            sampled_mask=sampled,
-            is_content=_content_mask_or_empty(self._tokenizer, content_mask),
-            message_roles=[m.get("role") or "" for m in messages],
-            message_tool_names=extract_message_tool_names(messages),
+    def _add_assistant(
+        self, out: TokenStream, msg: Message, index: int, *, keep_reasoning: bool
+    ) -> None:
+        start = len(out.token_ids)
+        reasoning = message_reasoning(msg)
+        calls = msg.get("tool_calls") or []
+        text = _content_text(msg.get("content"))
+        add = partial(self._add_block, out, index=index, sampled=True)
+        if reasoning and keep_reasoning:
+            add("assistant", reasoning, channel="analysis")
+        if text or not (reasoning or calls):
+            add("assistant", text, channel="commentary" if calls else "final")
+        for call in calls:
+            function = call.get("function") or call
+            add(
+                f"assistant to={_function_name(function.get('name', ''))}",
+                _arguments_to_str(function.get("arguments", {})),
+                channel="commentary json",
+                end=self._call,
+            )
+        unmark_prefill(
+            self._tokenizer,
+            self._generation_prompt_ids(),
+            out.token_ids,
+            start,
+            out.sampled_mask,
+            out.is_content,
         )
+
+    def _add_block(
+        self,
+        out: TokenStream,
+        header: str,
+        body: str,
+        index: int,
+        *,
+        channel: str = "",
+        end: int | None = None,
+        sampled: bool = False,
+    ) -> None:
+        # The model writes a whole assistant message, so its markers are content.
+        out.special(self._start, index, is_sampled=sampled, is_content=sampled)
+        out.text(header, index, is_sampled=sampled, is_content=sampled)
+        if channel:
+            out.special(self._channel, index, is_sampled=sampled, is_content=sampled)
+            out.text(channel, index, is_sampled=sampled, is_content=sampled)
+        out.special(self._message, index, is_sampled=sampled, is_content=sampled)
+        out.text(body, index, is_sampled=sampled, is_content=True)
+        end = self._end if end is None else end
+        out.special(end, index, is_sampled=sampled, is_content=sampled)
+
+    def _generation_prompt_ids(self) -> list[int]:
+        return [
+            self._start,
+            *self._encode("assistant"),
+            self._channel,
+            *self._encode("analysis"),
+            self._message,
+        ]
+
+    # ── parse ────────────────────────────────────────────────────────────────
 
     def _response_prefix(
         self, token_ids: list[int], prompt_ids: list[int] | None
@@ -495,16 +413,14 @@ class GptOssRenderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
     ) -> RenderedTokens | None:
-        """Per-message harmony bridge.
-
-        Each new message is rendered in isolation via ``enc.render(m)`` —
-        same primitive ``render()`` uses — so the bridge can never drift
-        from the full re-render.
-        """
+        """Append the new messages as :meth:`render` writes them."""
         if (
             not previous_prompt_ids
             or not new_messages
-            or reject_assistant_in_extension(new_messages)
+            or any(
+                m.get("role") not in ("tool", "user", "system", "developer")
+                for m in new_messages
+            )
         ):
             return None
 
@@ -551,221 +467,21 @@ class GptOssRenderer(TokenRenderer):
         if previous_ids is None:
             return None
 
-        # Bridge populates ``message_indices`` (relative to ``new_messages``)
-        # and ``sampled_mask`` (uniformly ``False``). The harmony encoder
-        # renders each ``new_messages[i]`` as a single block, so every
-        # token in that block carries index ``i``; the trailing
-        # generation prompt uses ``-1``. ``is_content`` follows the same
-        # rules as :meth:`render`'s ``emit_harmony_message``: header is
-        # scaffold, body bytes are body, terminator scaffold (the bridge
-        # never carries assistant turns, so terminators are always
-        # scaffold on the non-assistant roles the bridge accepts).
-        terminator_ids = {self._end, self._return, self._call}
-        ext: list[int] = []
-        ext_indices: list[int] = []
-        ext_content: list[bool] = []
-        for i, msg in enumerate(new_messages):
-            role = msg.get("role")
-            if role not in ("tool", "user", "system", "developer"):
+        names = extract_message_tool_names(new_messages)
+        if any(
+            m["role"] == "tool" and not name for m, name in zip(new_messages, names)
+        ):
+            # Only the sampled call can name these results.
+            parsed = self.parse_response(
+                previous_completion_ids, prompt_ids=previous_prompt_ids
+            )
+            called = {call.name for call in parsed.tool_calls}
+            if len(called) != 1:
                 return None
-            for hm in self._to_harmony_messages(msg):
-                ids = self._enc.render(hm)
-                try:
-                    msg_marker = ids.index(self._message)
-                except ValueError:
-                    # Defensive: treat as scaffolding.
-                    ext.extend(ids)
-                    ext_indices.extend([i] * len(ids))
-                    ext_content.extend([False] * len(ids))
-                    continue
-                header = ids[: msg_marker + 1]
-                body = ids[msg_marker + 1 :]
-                ext.extend(header)
-                ext_indices.extend([i] * len(header))
-                ext_content.extend([False] * len(header))
-                if body and body[-1] in terminator_ids:
-                    body_content = body[:-1]
-                    terminator = body[-1:]
-                else:
-                    body_content = body
-                    terminator = []
-                ext.extend(body_content)
-                ext_indices.extend([i] * len(body_content))
-                ext_content.extend([True] * len(body_content))
-                if terminator:
-                    ext.extend(terminator)
-                    ext_indices.extend([i] * len(terminator))
-                    ext_content.extend([False] * len(terminator))
+            names = [name or next(iter(called)) for name in names]
 
-        # Generation prompt: <|start|>assistant<|channel|>analysis<|message|>
-        gen_before = len(ext)
-        ext.extend(self._generation_prompt_ids())
-        ext_indices.extend([-1] * (len(ext) - gen_before))
-        ext_content.extend([False] * (len(ext) - gen_before))
-
-        total_len = len(previous_ids) + len(ext)
-        return RenderedTokens(
-            token_ids=previous_ids + ext,
-            message_indices=[-1] * len(previous_ids) + ext_indices,
-            sampled_mask=[False] * total_len,
-            is_content=_content_mask_or_empty(
-                self._tokenizer, [False] * len(previous_ids) + ext_content
-            ),
-            message_roles=[m.get("role") or "" for m in new_messages],
-            message_tool_names=extract_message_tool_names(new_messages),
-        )
-
-    # ── message conversion ───────────────────────────────────────────────────
-
-    def _generation_prompt_ids(self) -> list[int]:
-        return [
-            self._start,
-            *self._encode("assistant"),
-            self._channel,
-            *self._encode("analysis"),
-            self._message,
-        ]
-
-    def _should_emit_analysis(self, messages: list[Message], msg_idx: int) -> bool:
-        """Whether to render ``reasoning_content`` as a harmony analysis message."""
-        if not self.config.auto_drop_analysis:
-            return True
-
-        msg = messages[msg_idx]
-        if not msg.get("tool_calls"):
-            return False
-
-        # Harmony keeps analysis for an unfinished tool-call cycle, but once a
-        # later final assistant answer is present it drops the stale analysis.
-        for later in messages[msg_idx + 1 :]:
-            if later.get("role") != "assistant":
-                continue
-            if later.get("tool_calls"):
-                continue
-            if _content_text(later.get("content")):
-                return False
-        return True
-
-    def _to_harmony_messages(
-        self, msg: Message, *, preserve_thinking: bool = False
-    ) -> list[HarmonyMessage]:
-        """Convert a single RendererMessage to one or more harmony messages.
-
-        Splits in two cases:
-          - assistant with reasoning_content + content → analysis message
-            then final message
-          - assistant with multiple tool_calls → one ASSISTANT message per
-            tool_call, with recipient=functions.<name>, channel=commentary
-        """
-        role = msg.get("role", "")
-
-        if role == "user":
-            return [
-                HarmonyMessage.from_role_and_content(
-                    Role.USER, _content_text(msg.get("content"))
-                )
-            ]
-
-        if role == "system" or role == "developer":
-            # Caller's system message is normally pulled out as developer
-            # Instructions in render(); reaching here means it's a
-            # secondary system or an explicit developer message. Render
-            # as developer with the content as instructions.
-            dev = DeveloperContent.new().with_instructions(
-                _content_text(msg.get("content"))
-            )
-            return [HarmonyMessage.from_role_and_content(Role.DEVELOPER, dev)]
-
-        if role == "tool":
-            # Tool result. Author needs the function name; we recover it
-            # from `name` (set client-side via _attach_tool_call_names) or
-            # from the message dict.
-            tool_name = msg.get("name") or "unknown"
-            if not tool_name.startswith("functions."):
-                tool_name = f"functions.{tool_name}"
-            content = _content_text(msg.get("content"))
-            tm = HarmonyMessage.from_author_and_content(
-                {"role": "tool", "name": tool_name}, content
-            )
-            tm = tm.with_recipient("assistant").with_channel("commentary")
-            return [tm]
-
-        if role == "assistant":
-            return self._assistant_to_harmony(msg, preserve_thinking=preserve_thinking)
-
-        # Unknown role: render as developer with the raw content.
-        dev = DeveloperContent.new().with_instructions(
-            _content_text(msg.get("content"))
-        )
-        return [HarmonyMessage.from_role_and_content(Role.DEVELOPER, dev)]
-
-    def _assistant_to_harmony(
-        self, msg: Message, *, preserve_thinking: bool = False
-    ) -> list[HarmonyMessage]:
-        """Convert an assistant message to harmony messages.
-
-        Layout:
-          - text content (if any)      → final channel, or commentary next
-                                         to a tool call
-          - each tool_call             → commentary channel,
-                                         recipient=functions.<name>, type json
-
-        This is what vLLM does with a chat request.
-
-        Default: ``reasoning_content`` is NOT emitted — harmony strips
-        analysis-channel messages from history-style rendering. Per-turn
-        thinking is only relevant for live generation; once a turn closes,
-        its analysis block is dropped from context.
-
-        ``preserve_thinking=True``: prepend an analysis-channel message
-        carrying ``reasoning_content``. The render path sets this from
-        harmony's own ``auto_drop_analysis`` behaviour, not from generic
-        ``thinking_retention``.
-        """
-        out: list[HarmonyMessage] = []
-        tool_calls = msg.get("tool_calls") or []
-
-        if preserve_thinking:
-            reasoning = message_reasoning(msg)
-            if isinstance(reasoning, str) and reasoning:
-                analysis = HarmonyMessage.from_role_and_content(
-                    Role.ASSISTANT, reasoning
-                )
-                out.append(analysis.with_channel("analysis"))
-
-        content = msg.get("content")
-        text_parts: list[str] = []
-        if isinstance(content, list):
-            for p in content:
-                if not isinstance(p, dict):
-                    continue
-                if p.get("type") == "text":
-                    text_parts.append(p.get("text", ""))
-                # Thinking parts are dropped (see docstring).
-        elif isinstance(content, str):
-            text_parts.append(content)
-        text = "".join(text_parts)
-
-        if text:
-            m = HarmonyMessage.from_role_and_content(Role.ASSISTANT, text)
-            m = m.with_channel("commentary" if tool_calls else "final")
-            out.append(m)
-
-        for tc in tool_calls:
-            fn = tc.get("function") or tc
-            name = fn.get("name", "")
-            args = _arguments_to_str(fn.get("arguments", {}))
-            recipient = name if name.startswith("functions.") else f"functions.{name}"
-            m = HarmonyMessage.from_role_and_content(Role.ASSISTANT, args)
-            m = m.with_channel("commentary").with_recipient(recipient)
-            m = m.with_content_type("json")
-            out.append(m)
-
-        # Empty assistant (no text and no tool_calls) — emit an empty
-        # final-channel message so message_indices stays non-empty.
-        if not out:
-            m = HarmonyMessage.from_role_and_content(Role.ASSISTANT, "")
-            m = m.with_channel("final")
-            out.append(m)
-
-        return out
+        out = self._stream(previous_ids)
+        for i, msg in enumerate(new_messages):
+            self._add_message(out, msg, i, names[i])
+        out.ids(self._generation_prompt_ids())
+        return out.rendered(new_messages)

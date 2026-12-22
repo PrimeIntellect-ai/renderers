@@ -149,16 +149,8 @@ def extract_message_tool_names(messages: list[Message]) -> list[str | None]:
     a :meth:`Renderer.bridge_to_next_turn` call where ``new_messages``
     covers only the new turn) resolve to ``None``.
 
-    Pure metadata: this never mutates the caller's messages and has
-    no effect on the rendered token stream. It runs independently of
-    the render path so the renderer can populate the field on
-    :class:`RenderedTokens` without breaking HF byte parity for tool
-    messages that carry no ``name``. Callers who *also* want the
-    function name to appear in the rendered scaffold (e.g. GPT-OSS
-    Harmony's ``functions.{name}`` prefix) must attach ``name`` to
-    their tool messages before calling :meth:`Renderer.render`
-    themselves — renderers don't synthesize ``name`` into the input,
-    only into this metadata field.
+    This never mutates the caller's messages. Renderers whose format names the
+    function in a tool result, such as gpt-oss and Inkling, use it as well.
 
     Trainers join this list with :attr:`RenderedTokens.message_indices`
     to recover per-token tool attribution — the canonical use case is

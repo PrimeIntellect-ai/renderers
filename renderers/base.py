@@ -120,6 +120,18 @@ class Message(TypedDict, total=False):
     reasoning_content: str
 
 
+def message_reasoning(message: Mapping[str, Any]) -> str | None:
+    """Return a message's reasoning, whichever accepted key carries it.
+
+    ``apply_chat_template`` fills ``reasoning_content`` from its older names
+    before a template sees the message, in this order of precedence.
+    """
+    for key in ("reasoning_content", "thinking", "reasoning"):
+        if message.get(key) is not None:
+            return message[key]
+    return None
+
+
 def extract_message_tool_names(messages: list[Message]) -> list[str | None]:
     """Per-message tool function names parallel to ``message_roles``.
 

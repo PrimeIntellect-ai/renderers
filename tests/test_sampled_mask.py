@@ -91,7 +91,8 @@ def test_sampled_mask_assistant_role_tag_excluded(model_name, renderer):
     emits it as part of the generation prompt at inference, so the model
     never samples it. Asserts that the *first* token attributed to an
     assistant message is is_sampled=False; the last token (turn-close
-    signal) should be is_sampled=True."""
+    signal) should be is_sampled=True. A template with no generation prompt
+    leaves the role tag to the model, so there it must be is_sampled=True."""
     msgs = [
         {"role": "user", "content": "Hi"},
         {"role": "assistant", "content": "Hello world!"},
@@ -107,9 +108,12 @@ def test_sampled_mask_assistant_role_tag_excluded(model_name, renderer):
         f"{model_name}: no tokens attributed to assistant message"
     )
     first_k = assistant_positions[0]
-    assert not rendered.sampled_mask[first_k], (
-        f"{model_name}: first assistant-attributed token at k={first_k} "
-        f"should be is_sampled=False (role-tag scaffolding), but was True"
+    prefilled = renderer.render_ids(
+        msgs[:1], add_generation_prompt=True
+    ) != renderer.render_ids(msgs[:1])
+    assert rendered.sampled_mask[first_k] is not prefilled, (
+        f"{model_name}: first assistant-attributed token at k={first_k} should be "
+        f"is_sampled={not prefilled} (generation prompt present: {prefilled})"
     )
 
     # At least one assistant-attributed token must be is_sampled=True

@@ -21,6 +21,8 @@ from functools import lru_cache
 import pytest
 from parity import models_for
 
+from renderers.base import MODEL_RENDERER_MAP
+
 _BRIDGE_MODELS = [(case.model, case.renderer) for case in models_for("bridge")]
 
 
@@ -178,6 +180,10 @@ def test_bridge_synthesises_close_on_truncation(br_renderer_all, br_model):
         prev_completion_trunc,
         [{"role": "user", "content": "What's 2+2?"}],
     )
+    if MODEL_RENDERER_MAP.get(br_model) == "inkling-2":
+        # Thinking Machines' own renderer declines a truncated turn too.
+        assert bridged is None
+        return
     assert bridged is not None, (
         f"{br_model}: bridge returned None on truncation; expected synth-close"
     )

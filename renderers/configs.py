@@ -616,6 +616,8 @@ INKLING_EFFORT_MAP: dict[str, float] = {
     "max": 0.99,
 }
 
+INKLING2_EFFORT_MAP: dict[str, float] = {**INKLING_EFFORT_MAP, "xhigh": 0.99}
+
 
 class InklingRendererConfig(BaseRendererConfig):
     """Renderer config for Inkling and Inkling-Small.
@@ -670,30 +672,18 @@ class InklingRendererConfig(BaseRendererConfig):
 
 
 class Inkling2RendererConfig(BaseRendererConfig):
-    """Renderer config for Thinking Machines Inkling 2.
-
-    Text-only template-parity renderer: the token stream comes from the model's
-    own chat template, and the renderer adds the sampled-token mask SFT needs.
-    """
+    """Renderer config for Thinking Machines Inkling 2 (text only)."""
 
     name: Literal["inkling-2"] = "inkling-2"
+    _template_fields = frozenset({"reasoning_effort"})
 
     reasoning_effort: (
         Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-        | float
-        | None
-    ) = None
-    """Chat-template reasoning effort. Passed to ``apply_chat_template``; the template maps the string keys to
-    0.0-0.99 and defaults to 0.9 (high) when unset."""
-
-    tool_parser: str | None = "inkling2"
-    """Name of a tool parser registered in ``renderers.parsers`` (parsing only)."""
-
-    reasoning_parser: str | None = None
-    """Name of a reasoning parser registered in ``renderers.parsers`` (parsing only)."""
-
-    _template_fields = frozenset({"reasoning_effort"})
-    _internal_fields = frozenset({"tool_parser", "reasoning_parser"})
+        | Annotated[float, Field(ge=0.0, le=0.99)]
+    ) = 0.9
+    """Mirrors the chat template's ``reasoning_effort`` kwarg: a label in
+    :data:`INKLING2_EFFORT_MAP` or a float in ``[0.0, 0.99]``. The default is
+    the template's own, equivalent to ``"high"``."""
 
 
 class GptOssRendererConfig(BaseRendererConfig):
@@ -1356,6 +1346,7 @@ __all__ = [
     "Gemma4RendererConfig",
     "GptOssRendererConfig",
     "Hy3RendererConfig",
+    "INKLING2_EFFORT_MAP",
     "INKLING_EFFORT_MAP",
     "Inkling2RendererConfig",
     "InklingRendererConfig",

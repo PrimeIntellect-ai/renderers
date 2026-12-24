@@ -58,7 +58,11 @@ def inkling(tml, model):
     tokenizer = load_test_tokenizer(model)
     if "Inkling-2" in model:
         return tokenizer, tml.renderers.Inkling2, []
-    return tokenizer, tml.renderers.Inkling, [tokenizer.vocab[_MODEL_ROLE]]
+    return (
+        tokenizer,
+        tml.renderers.Inkling,
+        [tokenizer.convert_tokens_to_ids(_MODEL_ROLE)],
+    )
 
 
 def _token_ids(spans):

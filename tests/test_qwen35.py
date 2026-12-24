@@ -10,7 +10,7 @@ import pytest
 from renderers import create_renderer
 from renderers.base import ToolCallParseStatus as Status
 from renderers.configs import Qwen35RendererConfig
-from tests.model_assets import load_test_tokenizer, parse_text
+from tests.model_assets import load_test_tokenizer, official_tokenizer, parse_text
 
 pytestmark = pytest.mark.model
 
@@ -27,7 +27,7 @@ def test_renamed_checkpoint_keeps_its_thinking_default(model, thinks, monkeypatc
     messages = [{"role": "user", "content": "q"}]
     prompt = renderer.render_ids(messages, add_generation_prompt=True)
     assert tokenizer.decode(prompt).endswith("</think>\n\n") is not thinks
-    assert tokenizer.decode(prompt) == tokenizer.apply_chat_template(
+    assert tokenizer.decode(prompt) == official_tokenizer(model).apply_chat_template(
         messages, tokenize=False, add_generation_prompt=True
     )
 
@@ -53,7 +53,7 @@ def test_content_with_images_is_trimmed_as_a_whole(add_vision_id):
     config = Qwen35RendererConfig(add_vision_id=add_vision_id)
     renderer = create_renderer(tokenizer, config)
     rendered = renderer.render(messages)
-    expected = tokenizer.apply_chat_template(
+    expected = official_tokenizer(MODEL).apply_chat_template(
         messages, tokenize=False, add_vision_id=add_vision_id
     )
     assert tokenizer.decode(rendered.token_ids) == expected

@@ -94,12 +94,10 @@ if TYPE_CHECKING:
 
 # Concrete renderer classes and the HTTP client's errors are lazy-loaded so that
 # consumers needing only the config layer (``RendererConfig`` discriminated union)
-# import neither every renderer module nor the OpenAI client. Renderer tokenizer
-# annotations use the local ``Tokenizer`` protocols, so resolving a text renderer
-# remains safe when the optional
-# ``transformers`` dependency is absent. ``__getattr__`` (PEP 562) resolves the
-# names on first attribute access, while ``renderers.base._populate_registry``
-# handles lazy registration for ``create_renderer``.
+# import neither every renderer module nor the OpenAI client. ``__getattr__``
+# (PEP 562) resolves the names on first attribute access, while
+# ``renderers.base._populate_registry`` handles lazy registration for
+# ``create_renderer``.
 _LAZY_EXPORTS: dict[str, str] = {
     "DeepSeekR10528Renderer": "renderers.deepseek_r1",
     "DeepSeekR1Renderer": "renderers.deepseek_r1",

@@ -2,9 +2,12 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 from renderers import create_renderer
 from renderers.base import ParsedResponse, load_tokenizer
+from renderers.tokenizer import TOKENIZER_SOURCE_OVERRIDES
 
 MODEL_REVISIONS = {
     "MiniMaxAI/MiniMax-M2": "2a6104622dd83ee7e424e7d218736021a56745bd",
@@ -109,6 +112,27 @@ def model_revision(model: str) -> str:
 @lru_cache(maxsize=3)
 def load_test_tokenizer(model: str):
     return load_tokenizer(model, revision=model_revision(model))
+
+
+# These checkpoints bring their own Python tokenizer. It runs from the commits above.
+OWN_CODE = ("moonshotai/Kimi-", "Qwen/Qwen4-")
+
+
+@lru_cache(maxsize=3)
+def official_tokenizer(model: str) -> Any:
+    """The tokenizer of Transformers, which also applies the chat template."""
+    from transformers import AutoTokenizer, dynamic_module_utils
+
+    # Qwen4's code would need xgrammar for a method that we don't call.
+    no_check = dynamic_module_utils.get_relative_imports
+    with patch.object(dynamic_module_utils, "check_imports", no_check):
+        tokenizer = AutoTokenizer.from_pretrained(
+            TOKENIZER_SOURCE_OVERRIDES.get(model, model),
+            revision=model_revision(model),
+            trust_remote_code=model.startswith(OWN_CODE),
+        )
+    tokenizer.name_or_path = model
+    return tokenizer
 
 
 def parse_text(model: str, text: str, tools: list | None = None) -> ParsedResponse:

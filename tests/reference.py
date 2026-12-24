@@ -23,7 +23,7 @@ from huggingface_hub import hf_hub_download
 
 from renderers.base import MODEL_RENDERER_MAP
 from renderers.configs import INKLING2_EFFORT_MAP
-from tests.model_assets import model_revision
+from tests.model_assets import model_revision, official_tokenizer
 
 Messages = list[dict[str, Any]]
 Tools = list[dict[str, Any]] | None
@@ -110,6 +110,7 @@ def _chat_template(
     adds_arguments_to_a_string=False,
     **options,
 ):
+    tokenizer = official_tokenizer(tokenizer.name_or_path)
     _as_vllm_does(
         messages,
         takes_text_parts=_takes_text_parts(tokenizer),

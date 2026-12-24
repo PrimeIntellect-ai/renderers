@@ -1292,24 +1292,18 @@ wheels = [
 name = "renderers"
 source = { editable = "." }
 dependencies = [
-    { name = "jinja2" },
+    { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "openai" },
     { name = "openai-harmony" },
     { name = "prime-pydantic-config" },
     { name = "tiktoken" },
-]
-
-[package.optional-dependencies]
-multimodal = [
-    { name = "transformers" },
-]
-transformers = [
-    { name = "transformers" },
+    { name = "tokenizers" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "jinja2" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1322,19 +1316,18 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "jinja2" },
+    { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "openai", specifier = ">=1.108.1" },
     { name = "openai-harmony", specifier = ">=0.0.4" },
     { name = "prime-pydantic-config", specifier = ">=0.3.0.dev83" },
     { name = "tiktoken" },
-    { name = "transformers", marker = "extra == 'multimodal'", specifier = ">=5.22.2" },
-    { name = "transformers", marker = "extra == 'transformers'", specifier = ">=5.22.2" },
+    { name = "tokenizers", specifier = ">=0.22" },
 ]
-provides-extras = ["multimodal", "transformers"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "jinja2" },
     { name = "pre-commit" },
     { name = "pytest", specifier = ">=7.0.0" },
     { name = "pytest-asyncio", specifier = ">=0.21.0" },

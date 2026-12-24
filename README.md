@@ -40,8 +40,7 @@ A renderer adds each new turn to the tokens so far, so sampled tokens never chan
 ## Install
 
 ```bash
-uv add renderers                   # with your own tokenizer object
-uv add 'renderers[transformers]'   # also loads tokenizers from Hugging Face
+uv add renderers
 ```
 
 ## Usage

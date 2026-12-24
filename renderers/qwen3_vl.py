@@ -32,6 +32,7 @@ from renderers.base import (
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    name_and_arguments,
 )
 from renderers.configs import Qwen3VLRendererConfig
 from renderers.parsing import parse_qwen3
@@ -417,14 +418,8 @@ class Qwen3VLRenderer(TokenRenderer):
                 else:
                     em.text("\n", is_sampled=True, is_content=True)
 
-                func = tc.get("function") or tc
-                name = func.get("name", "")
-                arguments = func.get("arguments", {})
-                args_str = (
-                    arguments
-                    if isinstance(arguments, str)
-                    else json.dumps(arguments, ensure_ascii=False)
-                )
+                name, arguments = name_and_arguments(tc)
+                args_str = json.dumps(arguments, ensure_ascii=False)
 
                 em.special(self._tool_call, is_sampled=True, is_content=True)
                 em.text(

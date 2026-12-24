@@ -16,11 +16,11 @@ from renderers.base import (
     ToolSpec,
     attribute_text_segments,
     extract_message_tool_names,
-    load_json,
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    name_and_arguments,
 )
 from renderers.configs import Intellect3RendererConfig, PrimeQwen3RendererConfig
 from renderers.parsing import parse_qwen35
@@ -458,49 +458,31 @@ class PrimeQwen3Renderer(TokenRenderer):
 
         tool_calls = message.get("tool_calls") or []
         for tool_call_index, tool_call in enumerate(tool_calls):
-            raw_call: Any = tool_call
-            if isinstance(raw_call, Mapping) and isinstance(
-                raw_call.get("function"), Mapping
-            ):
-                raw_call = raw_call["function"]
-            if not isinstance(raw_call, Mapping):
-                raise TypeError("Tool calls must be mappings.")
-
+            name, arguments = name_and_arguments(tool_call)
             builder.emit_special(
                 self._tool_call,
                 message_index,
                 sampled=True,
                 content=True,
             )
-            call_text = "\n<function=" + str(raw_call.get("name", "")) + ">\n"
-            if "arguments" in raw_call:
-                arguments = raw_call["arguments"]
-                # OpenAI canonical form serializes arguments as a JSON string;
-                # degrade malformed payloads to no parameters like Qwen3.5.
-                if isinstance(arguments, str):
-                    try:
-                        arguments = load_json(arguments)
-                    except ValueError:
-                        arguments = {}
-                if not isinstance(arguments, Mapping):
-                    arguments = {}
-                for argument_name, argument_value in arguments.items():
-                    value_text = (
-                        json.dumps(argument_value, ensure_ascii=False)
-                        if isinstance(argument_value, Mapping)
-                        or (
-                            isinstance(argument_value, Sequence)
-                            and not isinstance(argument_value, (str, bytes, bytearray))
-                        )
-                        else str(argument_value)
+            call_text = "\n<function=" + name + ">\n"
+            for argument_name, argument_value in arguments.items():
+                value_text = (
+                    json.dumps(argument_value, ensure_ascii=False)
+                    if isinstance(argument_value, Mapping)
+                    or (
+                        isinstance(argument_value, Sequence)
+                        and not isinstance(argument_value, (str, bytes, bytearray))
                     )
-                    call_text += (
-                        "<parameter="
-                        + str(argument_name)
-                        + ">\n"
-                        + value_text
-                        + "\n</parameter>\n"
-                    )
+                    else str(argument_value)
+                )
+                call_text += (
+                    "<parameter="
+                    + str(argument_name)
+                    + ">\n"
+                    + value_text
+                    + "\n</parameter>\n"
+                )
             call_text += "</function>\n"
             builder.emit_text(
                 call_text,

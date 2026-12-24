@@ -25,10 +25,10 @@ from renderers.base import (
     Tokenizer,
     ToolSpec,
     extract_message_tool_names,
-    load_json,
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
+    name_and_arguments,
 )
 from renderers.configs import (
     GLM5RendererConfig,
@@ -485,43 +485,29 @@ class GLM5Renderer(TokenRenderer):
         # are True across the entire tool-call span.
         tool_calls = msg.get("tool_calls") or []
         for tc in tool_calls:
-            func = tc.get("function") or tc
-            name = func.get("name", "")
-            arguments = func.get("arguments", {})
+            name, arguments = name_and_arguments(tc)
 
             out.special(self._tool_call_tok, msg_idx, is_sampled=True, is_content=True)
             out.text(name, msg_idx, is_sampled=True, is_content=True)
-            # OpenAI canonical form: arguments is a JSON string. Parse it so the
-            # per-argument rendering below still works.
-            if isinstance(arguments, str):
-                try:
-                    arguments = load_json(arguments)
-                except ValueError:
-                    arguments = {}
-            if isinstance(arguments, dict):
-                for arg_name, arg_value in arguments.items():
-                    out.special(
-                        self._arg_key, msg_idx, is_sampled=True, is_content=True
+            for arg_name, arg_value in arguments.items():
+                out.special(self._arg_key, msg_idx, is_sampled=True, is_content=True)
+                out.text(arg_name, msg_idx, is_sampled=True, is_content=True)
+                out.special(
+                    self._arg_key_end, msg_idx, is_sampled=True, is_content=True
+                )
+                out.special(self._arg_value, msg_idx, is_sampled=True, is_content=True)
+                if isinstance(arg_value, str):
+                    out.text(arg_value, msg_idx, is_sampled=True, is_content=True)
+                else:
+                    out.text(
+                        json.dumps(arg_value, ensure_ascii=False),
+                        msg_idx,
+                        is_sampled=True,
+                        is_content=True,
                     )
-                    out.text(arg_name, msg_idx, is_sampled=True, is_content=True)
-                    out.special(
-                        self._arg_key_end, msg_idx, is_sampled=True, is_content=True
-                    )
-                    out.special(
-                        self._arg_value, msg_idx, is_sampled=True, is_content=True
-                    )
-                    if isinstance(arg_value, str):
-                        out.text(arg_value, msg_idx, is_sampled=True, is_content=True)
-                    else:
-                        out.text(
-                            json.dumps(arg_value, ensure_ascii=False),
-                            msg_idx,
-                            is_sampled=True,
-                            is_content=True,
-                        )
-                    out.special(
-                        self._arg_value_end, msg_idx, is_sampled=True, is_content=True
-                    )
+                out.special(
+                    self._arg_value_end, msg_idx, is_sampled=True, is_content=True
+                )
             out.special(
                 self._tool_call_end_tok, msg_idx, is_sampled=True, is_content=True
             )
@@ -810,17 +796,9 @@ class GLM53Renderer(GLM5Renderer):
 
     def _render_tool_calls(self, out: TokenStream, msg, msg_idx) -> None:
         for tc in msg.get("tool_calls") or []:
-            func = tc.get("function") or tc
-            arguments = func.get("arguments", {})
-            if isinstance(arguments, str):
-                try:
-                    arguments = load_json(arguments)
-                except ValueError:
-                    arguments = {}
-            if not isinstance(arguments, dict):
-                arguments = {}
+            name, arguments = name_and_arguments(tc)
             out.special(self._tool_call_tok, msg_idx, is_sampled=True, is_content=True)
-            out.text(func.get("name", ""), msg_idx, is_sampled=True, is_content=True)
+            out.text(name, msg_idx, is_sampled=True, is_content=True)
             for arg_name, arg_value in arguments.items():
                 out.special(self._arg_key, msg_idx, is_sampled=True, is_content=True)
                 out.text(arg_name, msg_idx, is_sampled=True, is_content=True)

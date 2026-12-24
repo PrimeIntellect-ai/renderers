@@ -129,6 +129,27 @@ def load_json(text: str) -> Any:
         raise ValueError("JSON is nested too deeply") from None
 
 
+def name_and_arguments(tool_call: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The function name and the arguments of a message's tool call.
+
+    OpenAI has the arguments as a JSON string. Like in vLLM, a call whose
+    arguments aren't a JSON object has none, so that it doesn't make every later
+    turn of its conversation fail.
+    """
+    function = tool_call.get("function") or tool_call
+    arguments = function.get("arguments")
+    if isinstance(arguments, str):
+        try:
+            arguments = load_json(arguments)
+        except ValueError:
+            arguments = None
+    if not isinstance(arguments, Mapping):
+        if function.get("arguments"):
+            logger.warning("A tool call has arguments that are not a JSON object.")
+        arguments = {}
+    return function.get("name") or "", dict(arguments)
+
+
 def message_reasoning(message: Mapping[str, Any]) -> str | None:
     """Return a message's reasoning, whichever accepted key carries it.
 

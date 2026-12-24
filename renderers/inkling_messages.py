@@ -55,6 +55,8 @@ class InklingMessageRenderer(TokenRenderer):
     """Renders messages; subclasses add media, bridging and parsing."""
 
     content_format = None
+    supports_previous_tool_call_ids = True
+    names_tool_results = True
 
     is_prefix_stable = True
 

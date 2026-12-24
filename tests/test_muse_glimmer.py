@@ -634,12 +634,8 @@ def test_bridge_tool_result_names(reverse_results, named_results, same_function)
         # The sampled ATEM stream has no IDs to match distinct call names to
         # results. Equal counts cannot establish which result belongs to which.
         assert bridged is None
-    # A count mismatch cannot be resolved without the assistant message.
-    if not named_results:
-        assert (
-            renderer.bridge_to_next_turn(prompt, completion, messages[2:3], tools=TOOLS)
-            is None
-        )
+    one = renderer.bridge_to_next_turn(prompt, completion, messages[2:3], tools=TOOLS)
+    assert (one is not None) == (named_results or same_function)
 
 
 def test_bridge_closes_truncated_reasoning_like_a_full_render():

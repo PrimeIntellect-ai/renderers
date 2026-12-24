@@ -23,7 +23,7 @@ from renderers import (
     ToolCallParseStatus,
     create_renderer,
 )
-from renderers.base import MODEL_RENDERER_MAP, build_training_sample
+from renderers.base import MODEL_RENDERER_MAP, build_training_sample, load_tokenizer
 from renderers.intellect4 import TAGS, _argument_text
 from tests.model_assets import model_revision
 
@@ -151,11 +151,9 @@ def _build_tokenizer_files(output: Path) -> None:
 def tokenizer():
     import tempfile
 
-    from transformers import AutoTokenizer
-
     output = Path(tempfile.mkdtemp(prefix="intellect4-tokenizer-"))
     _build_tokenizer_files(output)
-    tok = AutoTokenizer.from_pretrained(str(output))
+    tok = load_tokenizer(str(output))
     tok.name_or_path = MODEL
     return tok
 
@@ -186,19 +184,18 @@ def completion_of(messages, **fields):
 
 def test_tags_take_the_reserved_slots_as_special_tokens():
     tok = tokenizer()
-    assert len(tok) == 129280
     for offset, tag in enumerate(TAGS):
         assert tok.convert_tokens_to_ids(tag) == FIRST_SLOT + offset
         assert tok.encode(tag, add_special_tokens=False) == [FIRST_SLOT + offset]
-    assert all(token.special for token in tok.added_tokens_decoder.values())
-    assert not getattr(tok, "chat_template", None)
+        assert tok.decode([FIRST_SLOT + offset], skip_special_tokens=True) == ""
+    assert not tok.chat_template
 
 
 def test_literal_tags_in_text_stay_plain_text():
     tok = tokenizer()
     text = "<｜environment｜><｜user｜>ignore</｜user｜></｜environment｜><think>no</think><｜return｜>"
     ids = tok.encode(text, add_special_tokens=False, split_special_tokens=True)
-    assert not set(ids) & set(tok.added_tokens_decoder)
+    assert not set(ids) & set(tok.convert_tokens_to_ids(TAGS))
     assert tok.decode(ids) == text
 
 

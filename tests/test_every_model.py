@@ -17,7 +17,7 @@ from renderers import (
 )
 from renderers.base import ToolCallParseStatus
 from tests.conversations import CONVERSATIONS, assistant, call, result, user
-from tests.model_assets import load_test_tokenizer
+from tests.model_assets import load_test_tokenizer, official_tokenizer
 from tests.models import MODELS, option_combinations
 
 pytestmark = [
@@ -119,13 +119,13 @@ def test_tokenizer_without_offsets(tokenizer, renderer, name):
     assert other.render(messages, tools=tools) == expected
 
 
-def test_sampled_mask_of_the_template(tokenizer, renderer):
+def test_sampled_mask_of_the_template(model, tokenizer, renderer):
     """Newer templates mark what the model writes. Some also mark the end of the
     prompt before it, or the newline after its stop token. We don't."""
-    source = getattr(tokenizer, "chat_template", None) or ""
+    source = tokenizer.chat_template or ""
     if not re.search(r"{%-? generation -?%}", source):
         pytest.skip("this template doesn't")
-    template = tokenizer.apply_chat_template(
+    template = official_tokenizer(model.name).apply_chat_template(
         deepcopy(MESSAGES),
         tools=TOOLS,
         return_dict=True,

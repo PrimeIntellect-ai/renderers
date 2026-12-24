@@ -24,7 +24,7 @@ from renderers.base import (
 from renderers.client import generate
 from renderers.configs import _config_class_for
 from renderers.media import media_kind
-from tests.model_assets import load_test_tokenizer
+from tests.model_assets import load_test_tokenizer, official_tokenizer
 from tests.models import MODELS
 
 pytestmark = pytest.mark.model
@@ -130,7 +130,7 @@ def _parts(messages):
 def _assert_matches_template(model, renderer, messages, **template_kwargs):
     tokenizer = load_test_tokenizer(model)
     try:
-        expected = tokenizer.apply_chat_template(
+        expected = official_tokenizer(model).apply_chat_template(
             messages,
             tokenize=True,
             add_generation_prompt=True,
@@ -249,10 +249,9 @@ def test_input_image_is_an_image(model, key):
 def test_inkling_audio(model):
     rendered = _renderer(model).render([_user(AUDIO)])
     [media] = rendered.media
-    tokens = load_test_tokenizer(model).convert_ids_to_tokens(
-        rendered.token_ids[media.offset : media.offset + 3]
-    )
-    assert tokens == ["<|content_audio_input|>", "<|audio_end|>", "<|end_message|>"]
+    tokens = rendered.token_ids[media.offset : media.offset + 3]
+    expected = ["<|content_audio_input|>", "<|audio_end|>", "<|end_message|>"]
+    assert tokens == load_test_tokenizer(model).convert_tokens_to_ids(expected)
 
 
 @pytest.mark.parametrize("model", ["Qwen/Qwen4-35B-A3B"])
@@ -267,9 +266,9 @@ def test_qwen4_lists_audio_and_video(model):
     ids = [rendered.token_ids[m.offset] for m in rendered.media]
     tokenizer = load_test_tokenizer(model)
     pads = [f"<|{k}_pad|>" for k in ("audio", "image", "video")]
-    assert tokenizer.convert_ids_to_tokens(ids) == pads
+    assert ids == tokenizer.convert_tokens_to_ids(pads)
     parts = [{"type": k, k: "x"} for k in ("audio", "image", "video")]
-    template = tokenizer.apply_chat_template(
+    template = official_tokenizer(model).apply_chat_template(
         [_user(*parts)], tokenize=False, add_generation_prompt=True
     )
     assert tokenizer.decode(rendered.token_ids) == template

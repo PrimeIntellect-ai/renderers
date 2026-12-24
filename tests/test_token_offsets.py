@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from renderers import create_renderer
+from renderers import base, create_renderer
 from renderers.base import _infer_offsets_from_decode, encode_with_offsets
 from tests.model_assets import load_test_tokenizer
 
@@ -73,3 +73,24 @@ def test_only_the_body_of_a_tool_result_is_content(model, body):
         if idx == 2 and is_content
     ]
     assert tokenizer.decode(content) == body
+
+
+def test_a_tokenizer_that_does_not_tell_where_a_token_starts():
+    class Tokenizer:
+        name_or_path = "org/model"
+
+        def encode(self, text, *, add_special_tokens=False):
+            assert add_special_tokens is False
+            return [len(text)]
+
+        def decode(self, token_ids, **kwargs):
+            return "?" * len(token_ids)
+
+        def __call__(self, *args, **kwargs):
+            raise NotImplementedError
+
+    assert base._get_offset_tokenizer(Tokenizer()) is None
+    segments = [("user\n", False), ("hello", True)]
+    attributed = base.attribute_text_segments(Tokenizer(), segments)
+    assert attributed == [(10, False)]
+    assert attributed.has_content_attribution is False

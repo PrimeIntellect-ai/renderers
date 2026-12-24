@@ -1236,3 +1236,34 @@ def test_generate_forwards_reasoning_state_without_classifying_acceptance(
     assert result["completion_ids"] == [7, 8]
     assert result["completion_logprobs"] == pytest.approx([-0.1, -0.2])
     assert result["content"] == ""
+
+
+def test_generate_forwards_admission_version_and_cache_salt():
+    class _EngineMetadataClient(_FakeClient):
+        def __init__(self, extra_payload):
+            super().__init__()
+            self.extra_payload = extra_payload
+
+        async def post(self, path, *, cast_to=dict, body=None, options=None):
+            self.calls.append(
+                {"path": path, "cast_to": cast_to, "body": body, "options": options}
+            )
+            payload = {
+                "request_id": "gen-test",
+                "choices": [self.choice],
+                **self.extra_payload,
+            }
+            return httpx.Response(
+                200,
+                content=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+            )
+
+    present = _run_generate(
+        _EngineMetadataClient({"admission_version": "1:7", "cache_salt": "boot-a:1:7"})
+    )
+    assert present["admission_version"] == "1:7"
+    assert present["cache_salt"] == "boot-a:1:7"
+
+    absent = _run_generate(_EngineMetadataClient({}))
+    assert absent["admission_version"] is None
+    assert absent["cache_salt"] is None

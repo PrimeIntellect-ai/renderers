@@ -612,7 +612,8 @@ async def generate(
     Returns a dict with: request_id, prompt_ids, renderer_prompt_ids,
     mm_placeholders, completion_ids, completion_logprobs, content,
     reasoning_content, tool_calls, finish_reason, routed_experts,
-    sampler_support, weight_versions, multi_modal_data, prompt_attribution.
+    sampler_support, weight_versions, admission_version, cache_salt,
+    multi_modal_data, prompt_attribution.
     ``completion_logprobs`` is a float32 numpy array, one value per completion
     token: vLLM samples in float32, so the packed form decodes without a copy
     and the JSON forms narrow losslessly.
@@ -826,6 +827,8 @@ async def generate(
         "reasoning_complete": parsed.reasoning_complete,
         "routed_experts": routed_experts,
         "weight_versions": choice.get("weight_versions"),
+        "admission_version": data.get("admission_version"),
+        "cache_salt": data.get("cache_salt"),
         # The mm sidecar consumed on the request side, surfaced back so
         # callers can persist it on the trajectory step for downstream
         # multi-turn bridging and training-sample construction.

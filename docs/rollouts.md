@@ -56,8 +56,4 @@ For training, `build_training_sample` returns the same `media`. The trainer has 
 
 Most templates that remove earlier reasoning are not prefix-stable. For SFT, this means that one render of a whole conversation leaves out reasoning the model would have seen.
 
-`tests/audit_prefix_stability.py` checks the declared values. It isn't part of the normal test run:
-
-```bash
-uv run pytest tests/audit_prefix_stability.py
-```
+`test_prefix_stability` in `tests/test_every_model.py` checks this for every model and option.

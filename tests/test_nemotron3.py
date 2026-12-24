@@ -1,19 +1,56 @@
-"""Focused multimodal tests for the private Nemotron 3.5 Super checkpoint."""
+"""Nemotron 3 and 3.5: the options of each variant, and images.
 
-from __future__ import annotations
+No public checkpoint of Nemotron 3.5 takes images, so a small tokenizer stands in.
+"""
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from renderers.base import MODEL_RENDERER_MAP, MULTIMODAL_MODELS
-from renderers.nemotron3 import Nemotron35Renderer
+from renderers.configs import (
+    Nemotron3RendererConfig,
+    Nemotron3UltraRendererConfig,
+    Nemotron35RendererConfig,
+)
+from renderers.nemotron3 import Nemotron35Renderer, _is_super
 
-MODEL = "nvidia/NVIDIA-Nemotron-3.5-Super-EA-09112026"
+VISION_MODEL = "nvidia/NVIDIA-Nemotron-3.5-Super-EA-09112026"
+
+
+@pytest.mark.parametrize(
+    ("config", "option"),
+    [
+        (Nemotron3RendererConfig, "medium_effort"),
+        (Nemotron3UltraRendererConfig, "low_effort"),
+        (Nemotron35RendererConfig, "low_effort"),
+        (Nemotron35RendererConfig, "medium_effort"),
+    ],
+)
+def test_options_of_another_variant_are_refused(config, option):
+    with pytest.raises(ValidationError):
+        config(**{option: True})
+
+
+@pytest.mark.parametrize(
+    ("name", "template", "expected"),
+    [
+        ("nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16", None, True),
+        ("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", None, False),
+        ("/home/superuser/nano", None, False),
+        ("/checkpoints/run-1", "{{ messages }}", False),
+        ("/checkpoints/run-1", "{% if low_effort %}", True),
+    ],
+)
+def test_super_is_known_by_its_template_or_name(name, template, expected):
+    tokenizer = SimpleNamespace(name_or_path=name, chat_template=template)
+    assert _is_super(tokenizer) is expected
 
 
 class _Tokenizer:
-    name_or_path = MODEL
+    name_or_path = VISION_MODEL
     unk_token_id = -1
     eos_token_id = 2
 
@@ -63,8 +100,8 @@ class _Tokenizer:
 
 
 def test_private_super_is_registered_as_image_model():
-    assert MODEL_RENDERER_MAP[MODEL] == "nemotron-3.5"
-    assert MULTIMODAL_MODELS[MODEL] == {"image"}
+    assert MODEL_RENDERER_MAP[VISION_MODEL] == "nemotron-3.5"
+    assert MULTIMODAL_MODELS[VISION_MODEL] == {"image"}
 
 
 def _image(name):

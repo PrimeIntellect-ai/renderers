@@ -51,7 +51,7 @@ from renderers.parsing import (
     _reasoning_end_token_index,
     parse_kimi_k2_section,
 )
-from renderers.qwen3_vl import _is_image_part, _is_video_part
+from renderers.media import is_image_part, is_video_part
 from renderers.stream import TokenRenderer, TokenStream
 
 # ---------------------------------------------------------------------------
@@ -985,11 +985,11 @@ class KimiK25Renderer(TokenRenderer):
         for part in content if isinstance(content, list) else []:
             if not isinstance(part, dict):
                 continue
-            if _is_video_part(part):
+            if is_video_part(part):
                 raise NotImplementedError(
                     "Video parts are not yet supported by KimiK25Renderer."
                 )
-            if _is_image_part(part):
+            if is_image_part(part):
                 if emit_image is not None:  # else the caller is text-only
                     flush()
                     emit_image(

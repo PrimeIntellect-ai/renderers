@@ -20,7 +20,7 @@ from typing import Any
 from renderers.base import Message, message_reasoning
 from renderers.configs import Qwen38RendererConfig
 from renderers.qwen36 import Qwen36Renderer
-from renderers.qwen3_vl import _is_image_part, _is_video_part
+from renderers.media import is_image_part, is_video_part
 
 
 _REASONING_INSTRUCTIONS = {
@@ -58,8 +58,8 @@ class Qwen38Renderer(Qwen36Renderer):
             if isinstance(item, str):
                 yield item
             elif isinstance(item, dict) and (
-                _is_image_part(item)
-                or _is_video_part(item)
+                is_image_part(item)
+                or is_video_part(item)
                 or isinstance(item.get("text"), str)
             ):
                 yield item

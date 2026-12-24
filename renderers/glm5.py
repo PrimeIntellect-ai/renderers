@@ -37,7 +37,7 @@ from renderers.configs import (
     GLM53RendererConfig,
 )
 from renderers.parsing import parse_glm
-from renderers.media import IMAGE_TYPES
+from renderers.media import is_image_part, text_of
 from renderers.stream import TokenRenderer, TokenStream
 
 _TOOLS_HEADER = (
@@ -67,13 +67,13 @@ def _is_list_of_outputs(content: Any) -> bool:
     )
 
 
-def _tool_contents(content: Any) -> list[Any]:
-    if _is_list_of_outputs(content):
-        return [
-            entry.get("output") if isinstance(entry, dict) else None
-            for entry in content
-        ]
-    return [content]
+def _is_tool_reference(content: Any) -> bool:
+    return (
+        isinstance(content, list)
+        and bool(content)
+        and isinstance(content[0], dict)
+        and content[0].get("type") == "tool_reference"
+    )
 
 
 class GLM5Renderer(TokenRenderer):
@@ -134,29 +134,13 @@ class GLM5Renderer(TokenRenderer):
         self._arg_value = self._token_id("<arg_value>")
         self._arg_value_end = self._token_id("</arg_value>")
 
-    @staticmethod
-    def _visible_text(content: Any) -> str:
-        if content is None:
-            return "None"
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for item in content:
-                if isinstance(item, str):
-                    parts.append(item)
-                elif isinstance(item, dict) and item.get("type") == "text":
-                    parts.append(item.get("text", ""))
-            return "".join(parts)
-        return str(content)
-
     def _emit_preamble(self, out: TokenStream) -> None:
         """Emit what a version of the template puts right after ``[gMASK]<sop>``."""
 
     def _emit_body(self, out: TokenStream, content: Any, msg_idx: int) -> None:
         """Emit a system, user or tool message body. Renderers for models that
         read images in the conversation override this to place the media."""
-        out.text(self._visible_text(content), msg_idx, is_content=True)
+        out.text(text_of(content), msg_idx, is_content=True)
 
     def _emit_tool_body(
         self, out: TokenStream, content: Any, msg_idx: int, *, tools
@@ -218,7 +202,7 @@ class GLM5Renderer(TokenRenderer):
         # ── Iterate messages ────────────────────────────────────────
         for i, msg in enumerate(messages):
             role = msg["role"]
-            content = self._visible_text(msg.get("content", ""))
+            content = text_of(msg["content"])
 
             # A user/tool role marker that closes generation belongs to
             # the preceding assistant's sampled output, not the next body.
@@ -597,12 +581,6 @@ class GLM53Renderer(GLM5Renderer):
 
     _config_cls = GLM53RendererConfig
 
-    @staticmethod
-    def _visible_text(content: Any) -> str:
-        # The GLM-5.3 template omits ``None`` content instead of rendering
-        # Python's string representation (notably tool-call-only assistants).
-        return "" if content is None else GLM5Renderer._visible_text(content)
-
     def __init__(
         self,
         tokenizer: Tokenizer,
@@ -628,15 +606,26 @@ class GLM53Renderer(GLM5Renderer):
             if not (tool.get("function") or tool).get("defer_loading")
         ]
 
+    def _set_parts(self, message: Message, content: list[Any]) -> None:
+        is_result = message.get("role") == "tool"
+        if is_result and _is_list_of_outputs(content):
+            entries = [entry if isinstance(entry, dict) else {} for entry in content]
+            message["content"] = [
+                {**entry, "output": self._read_output(entry.get("output"))}
+                for entry in entries
+            ]
+        elif not (is_result and _is_tool_reference(content)):
+            super()._set_parts(message, content)
+
+    def _read_output(self, output: Any) -> Any:
+        if isinstance(output, list) and not _is_tool_reference(output):
+            return self._read_parts("tool", output)[0]
+        return "" if output is None else output
+
     def _emit_tool_body(
         self, out: TokenStream, content: Any, msg_idx: int, *, tools
     ) -> None:
-        if (
-            isinstance(content, list)
-            and content
-            and isinstance(content[0], dict)
-            and content[0].get("type") == "tool_reference"
-        ):
+        if _is_tool_reference(content):
             if not tools:
                 raise ValueError("Tool references require tool specifications")
             text = "<tools>\n"
@@ -673,8 +662,7 @@ class GLM53Renderer(GLM5Renderer):
             content = messages[i].get("content")
             if _is_list_of_outputs(content):
                 for entry in content:
-                    entry = entry if isinstance(entry, dict) else {}
-                    results.append((i, identifier(entry), entry.get("output")))
+                    results.append((i, identifier(entry), entry["output"]))
             else:
                 results.append((i, identifier(messages[i]), content))
 
@@ -822,9 +810,6 @@ class GLM53Renderer(GLM5Renderer):
             )
 
 
-_UNSUPPORTED_MEDIA_TYPES = ("video", "video_url", "audio", "audio_url", "input_audio")
-
-
 class GLM53FlashRenderer(GLM53Renderer):
     """Deterministic message → token renderer for GLM-5.3 Flash.
 
@@ -846,40 +831,12 @@ class GLM53FlashRenderer(GLM53Renderer):
         self._image = self._token_id("<|image|>")
         self._end_of_image = self._token_id("<|end_of_image|>")
 
+    media_kinds = ("image",)
+    media_roles = ("system", "user", "tool")
+
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
         return {self._image: 1}
-
-    @staticmethod
-    def _validate_media(messages: list[Message]) -> None:
-        for message in messages:
-            contents = (
-                _tool_contents(message.get("content"))
-                if message.get("role") == "tool"
-                else [message.get("content")]
-            )
-            for content in contents:
-                if not isinstance(content, list):
-                    continue
-                for item in content:
-                    GLM53FlashRenderer._validate_media_part(
-                        item, role=message.get("role")
-                    )
-
-    @staticmethod
-    def _validate_media_part(item: Any, *, role: str | None) -> None:
-        if not isinstance(item, dict):
-            return
-        kind = item.get("type")
-        if kind in _UNSUPPORTED_MEDIA_TYPES:
-            raise NotImplementedError(
-                f"GLM53FlashRenderer does not support {kind!r} content"
-            )
-        if kind in IMAGE_TYPES:
-            if role not in ("system", "user", "tool"):
-                raise NotImplementedError(
-                    f"GLM53FlashRenderer does not support images in {role!r} messages"
-                )
 
     def _emit_body(self, out: TokenStream, content: Any, msg_idx: int) -> None:
         if not isinstance(content, list):
@@ -887,50 +844,16 @@ class GLM53FlashRenderer(GLM53Renderer):
             return
         # Consecutive text parts are joined before encoding, as the template does.
         text = ""
-        for item in content:
-            if isinstance(item, str):
-                text += item
-            elif not isinstance(item, dict):
+        for part in content:
+            if not is_image_part(part):
+                text += part["text"]
                 continue
-            elif item.get("type") == "text":
-                text += item.get("text", "")
-            elif item.get("type") in IMAGE_TYPES:
-                out.text(text, msg_idx, is_content=True)
-                text = ""
-                # The placeholder stands for caller-provided image data (body
-                # content); the markers around it are template scaffolding.
-                out.special(self._begin_of_image, msg_idx)
-                out.special(self._image, msg_idx, is_content=True)
-                out.add_media("image", item)
-                out.special(self._end_of_image, msg_idx)
+            out.text(text, msg_idx, is_content=True)
+            text = ""
+            # The placeholder stands for caller-provided image data (body
+            # content); the markers around it are template scaffolding.
+            out.special(self._begin_of_image, msg_idx)
+            out.special(self._image, msg_idx, is_content=True)
+            out.add_media("image", part)
+            out.special(self._end_of_image, msg_idx)
         out.text(text, msg_idx, is_content=True)
-
-    def _render_messages(
-        self,
-        messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        add_generation_prompt: bool = False,
-    ) -> RenderedTokens:
-        self._validate_media(messages)
-        return super()._render_messages(
-            messages, tools=tools, add_generation_prompt=add_generation_prompt
-        )
-
-    def _bridge(
-        self,
-        previous_prompt_ids: list[int],
-        previous_completion_ids: list[int],
-        new_messages: list[Message],
-        *,
-        tools: list[ToolSpec] | None = None,
-        previous_tool_call_ids: Sequence[str] | None = None,
-    ) -> RenderedTokens | None:
-        self._validate_media(new_messages)
-        return super()._bridge(
-            previous_prompt_ids,
-            previous_completion_ids,
-            new_messages,
-            tools=tools,
-            previous_tool_call_ids=previous_tool_call_ids,
-        )

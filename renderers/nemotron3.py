@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+from itertools import count
 from typing import Any
 
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
@@ -41,7 +42,7 @@ from renderers.configs import (
     Nemotron35RendererConfig,
 )
 from renderers.parsing import parse_qwen35
-from renderers.media import is_image_part
+from renderers.media import is_image_part, text_of
 from renderers.stream import TokenRenderer, TokenStream
 
 # ---------------------------------------------------------------------------
@@ -187,30 +188,6 @@ class Nemotron3Renderer(TokenRenderer):
         self._tool_response_end = self._token_id("</tool_response>")
 
     # ------------------------------------------------------------------
-    # Content rendering
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _render_content(content: Any) -> str:
-        """Render message content to a text string (before tokenization)."""
-        if content is None:
-            return ""
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for item in content:
-                if isinstance(item, str):
-                    parts.append(item)
-                elif isinstance(item, dict):
-                    if "text" in item:
-                        parts.append(item["text"])
-                    else:
-                        raise ValueError(f"Unexpected content item: {item}")
-            return "".join(parts)
-        raise TypeError(f"Unexpected content type: {type(content)}")
-
-    # ------------------------------------------------------------------
     # Tool declaration formatting (XML, Nemotron 3 style)
     # ------------------------------------------------------------------
 
@@ -311,7 +288,7 @@ class Nemotron3Renderer(TokenRenderer):
             # gates the ``\n\n`` separator on its raw length, so keep the
             # caller's content unstripped.
             if first_is_system:
-                sys_content = self._render_content(messages[0].get("content"))
+                sys_content = text_of(messages[0]["content"])
             else:
                 sys_content = ""
 
@@ -339,7 +316,7 @@ class Nemotron3Renderer(TokenRenderer):
 
         elif first_is_system:
             sys_idx = orig_idx(0)
-            sys_content = self._render_content(messages[0].get("content"))
+            sys_content = text_of(messages[0]["content"])
             out.special(self._im_start, sys_idx)
             sys_segments2: list[tuple[str, bool]] = [("system\n", False)]
             if sys_content:
@@ -367,7 +344,7 @@ class Nemotron3Renderer(TokenRenderer):
             # Keep content unstripped: the template emits user / system / tool
             # content verbatim, and assistant trimming happens inside
             # ``_assistant_body`` exactly where the template applies it.
-            content = self._render_content(msg.get("content"))
+            content = text_of(msg["content"])
             msg_orig_idx = orig_idx(i)
 
             if role == "system" and i == 0:
@@ -521,7 +498,7 @@ class Nemotron3Renderer(TokenRenderer):
             role = msg.get("role")
             # Unstripped — the template emits user / system / tool content
             # verbatim (see :meth:`render`).
-            content = self._render_content(msg.get("content"))
+            content = text_of(msg["content"])
             if role == "user":
                 out.special(self._im_start, i)
                 user_segments: list[tuple[str, bool]] = [("user\n", False)]
@@ -761,46 +738,28 @@ class Nemotron35Renderer(Nemotron3Renderer):
         self._image = self._try_token_id("<image>")
         if self._image is not None:
             self.content_format = "openai"
+            self.media_kinds = ("image",)
+
+    media_roles = ("system", "user", "assistant", "tool")
 
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
         return {self._image: 1} if self._image is not None else {}
 
-    @classmethod
-    def _logical_multimodal_content(
-        cls, content: list[Any]
-    ) -> tuple[str, list[dict[str, Any]]]:
-        text = "".join(
-            item if isinstance(item, str) else str(item.get("text") or "")
-            for item in content
-            if isinstance(item, str)
-            or (isinstance(item, dict) and item.get("type") in ("text", "input_text"))
+    @staticmethod
+    def _with_image_tokens(content: list[Any]) -> str:
+        """The text, with the tokens of its images unless it has them already."""
+        text = text_of(content)
+        if "<image>" in text:
+            return text
+        numbered = sum(map(is_image_part, content)) > 1
+        number = count(1)
+        return "".join(
+            (f"<image {next(number)}><image>" if numbered else "<image>")
+            if is_image_part(part)
+            else part["text"]
+            for part in content
         )
-        image_parts = [
-            item for item in content if isinstance(item, dict) and is_image_part(item)
-        ]
-        emit_structured_images = "<image>" not in text
-        rendered: list[str] = []
-        image_index = 0
-        for item in content:
-            if isinstance(item, str):
-                rendered.append(item)
-            elif not isinstance(item, dict):
-                raise ValueError(f"Unexpected content item: {item}")
-            elif is_image_part(item):
-                image_index += 1
-                if emit_structured_images:
-                    if len(image_parts) > 1:
-                        rendered.append(f"<image {image_index}><image>")
-                    else:
-                        rendered.append("<image>")
-            elif item.get("type") in ("video", "video_url", "input_video"):
-                raise NotImplementedError(
-                    "Video parts are not yet supported by Nemotron35Renderer."
-                )
-            elif item.get("type") in ("text", "input_text") or "text" in item:
-                rendered.append(str(item.get("text") or ""))
-        return "".join(rendered), image_parts
 
     def _render_messages(
         self,
@@ -810,13 +769,12 @@ class Nemotron35Renderer(Nemotron3Renderer):
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
         transformed: list[Message] = []
-        images: list[dict[str, Any]] = []
+        images: list[Any] = []
         for message in messages:
-            content = message.get("content")
-            if isinstance(content, list) and any(map(is_image_part, content)):
-                text, parts = self._logical_multimodal_content(content)
-                images.extend(parts)
-                message = {**message, "content": text}
+            content = message["content"]
+            if isinstance(content, list):
+                images += filter(is_image_part, content)
+                message = {**message, "content": self._with_image_tokens(content)}
             transformed.append(message)
 
         rendered = super()._render_messages(
@@ -824,8 +782,6 @@ class Nemotron35Renderer(Nemotron3Renderer):
         )
         if not images:
             return rendered
-        if self._image is None:
-            raise RuntimeError("This Nemotron 3.5 tokenizer has no <image> token.")
         offsets = [i for i, t in enumerate(rendered.token_ids) if t == self._image]
         if len(offsets) != len(images):
             raise ValueError(
@@ -846,8 +802,8 @@ class Nemotron35Renderer(Nemotron3Renderer):
         tools: list[ToolSpec] | None = None,
     ) -> RenderedTokens | None:
         has_new_images = any(
-            isinstance(message.get("content"), list)
-            and any(is_image_part(item) for item in message["content"])
+            isinstance(message["content"], list)
+            and any(map(is_image_part, message["content"]))
             for message in new_messages
         )
         if has_new_images:

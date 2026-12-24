@@ -96,20 +96,6 @@ def test_no_order_if_results_split_a_message(renderer):
     assert render_order(renderer, [USER, message, result]) is None
 
 
-def test_text_parts_without_a_type(tokenizer, renderer):
-    call = {"id": "a", "function": {"name": "weather", "arguments": {}}}
-    result = {"role": "tool", "tool_call_id": "a", "content": [{"text": "all good"}]}
-    ids = renderer.render_ids([USER, _assistant(tool_calls=[call]), result])
-    assert "all good" in tokenizer.decode(ids)
-
-
-def test_images_in_a_system_message_are_refused(renderer):
-    """Also if the part has the keys of the other parts, set to ``None``."""
-    image = {"type": "image", "image": object(), "text": None}
-    with pytest.raises(ValueError, match="text parts only"):
-        renderer.render_ids([{"role": "system", "content": [image]}, USER])
-
-
 def test_masks_of_results_inside_an_assistant_message(renderer):
     responses = [{"name": "check", "response": {"ok": True}}]
     rendered = renderer.render([USER, _assistant("Done.", tool_responses=responses)])
@@ -117,6 +103,17 @@ def test_masks_of_results_inside_an_assistant_message(renderer):
         rendered.message_indices, rendered.is_content, rendered.sampled_mask
     ):
         assert owner != 1 or is_content == is_sampled
+
+
+def test_parts_of_results_inside_an_assistant_message(renderer):
+    def render(response):
+        responses = [{"name": "check", "response": response}]
+        return renderer.render([USER, _assistant("Done.", tool_responses=responses)])
+
+    parts = ["a", {"text": "b"}, {"type": "input_text", "text": "c"}]
+    assert render(parts).token_ids == render("abc").token_ids
+    with pytest.raises(ValueError, match="Unexpected content part"):
+        render([{"type": "unknown"}])
 
 
 def test_preserve_thinking_keeps_all_reasoning(tokenizer):

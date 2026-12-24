@@ -126,27 +126,6 @@ class Llama3Renderer(TokenRenderer):
         self._eom = self._token_id("<|eom_id|>")
 
     @staticmethod
-    def _content_str(content: Any) -> str:
-        """Render content to a plain string. Handles ``str``, list-of-text-parts,
-        and ``None``. Matches the chat template's ``message.content | trim``
-        callers, which expect a string in."""
-        if content is None:
-            return ""
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for item in content:
-                if isinstance(item, str):
-                    parts.append(item)
-                elif isinstance(item, dict) and "text" in item:
-                    parts.append(item["text"])
-                else:
-                    raise ValueError(f"Unexpected content item: {item}")
-            return "".join(parts)
-        raise TypeError(f"Unexpected content type: {type(content)}")
-
-    @staticmethod
     def _tool_response_str(content: Any) -> str:
         """Mirror the chat template's tool-response branch:
         ``{% if message.content is mapping or message.content is iterable %}
@@ -182,11 +161,7 @@ class Llama3Renderer(TokenRenderer):
         # ── 1. System block (always emitted) ────────────────────────
         first_is_system = messages[0].get("role") == "system"
         sys_idx = 0 if first_is_system else -1
-        sys_text = (
-            self._content_str(messages[0].get("content")).strip()
-            if first_is_system
-            else ""
-        )
+        sys_text = messages[0]["content"].strip() if first_is_system else ""
 
         out.special(self._start_header, sys_idx)
         out.text("system", sys_idx)
@@ -236,7 +211,7 @@ class Llama3Renderer(TokenRenderer):
             user_preamble = "\n\n" + _TOOLS_IN_USER_INTRO
             for t in tools:
                 user_preamble += json.dumps(t, indent=4, ensure_ascii=False) + "\n\n"
-            user_content = self._content_str(first_user.get("content")).strip()
+            user_content = first_user["content"].strip()
             user_segments: list[tuple[str, bool]] = [(user_preamble, False)]
             if user_content:
                 user_segments.append((user_content, True))
@@ -288,7 +263,7 @@ class Llama3Renderer(TokenRenderer):
                 )
                 out.special(self._eot, msg_idx, is_sampled=True, is_content=True)
             elif role == "assistant":
-                content = self._content_str(msg.get("content")).strip()
+                content = msg["content"].strip()
                 out.special(self._start_header, msg_idx)
                 out.text("assistant", msg_idx)
                 out.special(self._end_header, msg_idx)
@@ -300,7 +275,7 @@ class Llama3Renderer(TokenRenderer):
                 out.special(self._eot, msg_idx, is_sampled=True, is_content=True)
             else:
                 # user / non-leading system: caller content, never sampled.
-                content = self._content_str(msg.get("content")).strip()
+                content = msg["content"].strip()
                 out.special(self._start_header, msg_idx)
                 out.text(role or "", msg_idx)
                 out.special(self._end_header, msg_idx)
@@ -367,7 +342,7 @@ class Llama3Renderer(TokenRenderer):
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
             if role in ("system", "user"):
-                content = self._content_str(msg.get("content")).strip()
+                content = msg["content"].strip()
                 out.special(self._start_header, i)
                 out.text(role, i)
                 out.special(self._end_header, i)

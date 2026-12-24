@@ -20,8 +20,8 @@ first one, and that R1-0528's corrected template uses throughout.
 from __future__ import annotations
 
 import json
-from typing import Any
 
+from renderers.media import text_of
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
@@ -128,13 +128,6 @@ class DeepSeekV3Renderer(TokenRenderer):
         assert len(ids) == 1, f"Expected single token for {token_str!r}, got {ids}"
         return ids[0]
 
-    @staticmethod
-    def _text(content: Any) -> str:
-        """Text of a message body; a content list is joined from its parts."""
-        if isinstance(content, list):
-            return "".join(p.get("text", "") for p in content if isinstance(p, dict))
-        return str(content or "")
-
     def render_order(self, messages: list[Message]) -> list[int]:
         """See :func:`renderers.render_order`."""
         return system_messages_first(messages)
@@ -172,7 +165,7 @@ class DeepSeekV3Renderer(TokenRenderer):
         for i in system:
             if segments:
                 segments.append(("\n\n", False, i))
-            segments.append((self._text(messages[i].get("content")), True, i))
+            segments.append((messages[i]["content"], True, i))
         out.message_segments(segments)
 
         # ── 3. Render the other messages ──────────────────────────────
@@ -186,7 +179,7 @@ class DeepSeekV3Renderer(TokenRenderer):
 
             if role == "user":
                 out.special(self._user_token, i)
-                out.text(self._text(msg.get("content")), i, is_content=True)
+                out.text(msg["content"], i, is_content=True)
                 if self._USER_OPENS_ASSISTANT:
                     # The marker belongs to the turn it opens.
                     out.special(
@@ -288,7 +281,7 @@ class DeepSeekV3Renderer(TokenRenderer):
 
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
-            content = self._text(msg.get("content"))
+            content = text_of(msg["content"])
 
             if role == "user":
                 out.special(self._user_token, i)
@@ -331,14 +324,7 @@ class DeepSeekV3Renderer(TokenRenderer):
         flattened to its ``text`` parts. The R1 subclass overrides this to
         strip ``</think>`` from history.
         """
-        content = msg.get("content") or ""
-        if isinstance(content, list):
-            content = "".join(
-                p.get("text", "")
-                for p in content
-                if isinstance(p, dict) and p.get("type") == "text"
-            )
-        return content
+        return msg["content"]
 
     def _render_assistant(
         self,
@@ -422,7 +408,7 @@ class DeepSeekV3Renderer(TokenRenderer):
             out.text(self._OUTPUT_SEPARATOR, msg_idx)
 
         out.special(self._tool_output_begin, msg_idx)
-        out.text(self._text(msg.get("content")), msg_idx, is_content=True)
+        out.text(text_of(msg["content"]), msg_idx, is_content=True)
         out.special(self._tool_output_end, msg_idx)
 
         if not next_is_tool:

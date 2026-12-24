@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from renderers.media import text_of
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
@@ -151,24 +152,6 @@ class Hy3Renderer(TokenRenderer):
         return resolve_thinking_retention(self.config, implied)
 
     @staticmethod
-    def _visible_text(content: Any) -> str:
-        """Mirror the template's ``visible_text`` macro: string verbatim, list
-        of text parts concatenated, ``None`` → empty string."""
-        if content is None:
-            return ""
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for item in content:
-                if isinstance(item, str):
-                    parts.append(item)
-                elif isinstance(item, dict) and item.get("type") == "text":
-                    parts.append(item.get("text", ""))
-            return "".join(parts)
-        return str(content)
-
-    @staticmethod
     def _last_user_index(messages: list[Message]) -> int:
         for i in range(len(messages) - 1, -1, -1):
             if messages[i].get("role") == "user":
@@ -244,7 +227,7 @@ class Hy3Renderer(TokenRenderer):
         out.special(self._bos)
 
         system_segments = [
-            (self._visible_text(m.get("content")), True, i)
+            (text_of(m["content"]), True, i)
             for i, m in enumerate(messages)
             if m.get("role") == "system"
         ]
@@ -273,7 +256,7 @@ class Hy3Renderer(TokenRenderer):
                 if prev_is_tool:
                     out.special(self._tool_responses_end, i)
                 out.special(self._user, i)
-                out.text(self._visible_text(msg.get("content")), i, is_content=True)
+                out.text(text_of(msg["content"]), i, is_content=True)
                 prev_is_tool = False
 
             elif role == "assistant":
@@ -302,7 +285,7 @@ class Hy3Renderer(TokenRenderer):
                 out.segments(
                     [
                         ("\n", False),
-                        (self._visible_text(msg.get("content")), True),
+                        (text_of(msg["content"]), True),
                         ("\n", False),
                     ],
                     i,
@@ -340,7 +323,7 @@ class Hy3Renderer(TokenRenderer):
         # calls and the closing ``<｜hy_eos｜>`` are always sampled.
         out.special(self._assistant, msg_idx)
 
-        visible = self._visible_text(msg.get("content"))
+        visible = text_of(msg["content"])
         tool_calls = msg.get("tool_calls") or []
 
         # Raw passthrough for a trailing non-tool assistant (prefill /
@@ -509,7 +492,7 @@ class Hy3Renderer(TokenRenderer):
         is_tool_first = True
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
-            content = self._visible_text(msg.get("content"))
+            content = text_of(msg["content"])
             if role == "user":
                 if prev_is_tool:
                     out.special(self._tool_responses_end, i)

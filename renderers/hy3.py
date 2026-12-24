@@ -39,6 +39,7 @@ from renderers.base import (
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
+    system_messages_first,
 )
 from renderers.configs import Hy3RendererConfig, ResolvedThinkingRetention
 from renderers.parsing import parse_hy3
@@ -177,6 +178,10 @@ class Hy3Renderer(TokenRenderer):
     def _reasoning_content(self, msg: Message) -> str | None:
         reasoning = message_reasoning(msg)
         return reasoning if isinstance(reasoning, str) else None
+
+    def render_order(self, messages: list[Message]) -> list[int]:
+        """See :func:`renderers.render_order`."""
+        return system_messages_first(messages)
 
     def _tools_instruction_block(self, tools: list[ToolSpec], has_system: bool) -> str:
         """Build the ``# Tools`` instruction blob (all scaffold).

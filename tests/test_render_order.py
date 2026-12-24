@@ -96,6 +96,20 @@ def test_results_the_template_cannot_sort_keep_their_order(model):
     )
 
 
+@pytest.mark.parametrize("model", ["tencent/Hy3", "deepseek-ai/DeepSeek-V3"])
+def test_system_messages_render_first(model):
+    renderer = _renderer(model)
+    messages = [
+        {"role": "user", "content": "One."},
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "Two."},
+    ]
+    order = render_order(renderer, messages)
+    assert order == [1, 0, 2]
+    ordered = [messages[i] for i in order]
+    assert _owners_in_token_order(ordered, renderer) == [0, 1, 2]
+
+
 def test_renderers_without_a_method_keep_the_given_order():
     renderer = _renderer("Qwen/Qwen3-0.6B")
     messages = _conversation(("call_b", "call_c", "call_a"))

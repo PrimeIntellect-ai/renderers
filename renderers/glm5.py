@@ -84,14 +84,12 @@ class GLM5Renderer(TokenRenderer):
         """Whether full renders preserve completed conversation prefixes."""
         # GLM-5.1 also changes empty thinking wrappers across user boundaries.
         return not self.config.clear_thinking and not (
-            self.empty_think_on_last_assistant and self.config.enable_thinking
+            self.keeps_empty_reasoning and self.config.enable_thinking
         )
 
-    # GLM-5.1 flips this on: even when the most-recent assistant has no
-    # reasoning content, the template wraps it with ``<think></think>``
-    # instead of just emitting ``</think>`` as a separator. Subclassed in
-    # GLM51Renderer; GLM-5 proper keeps this off.
-    empty_think_on_last_assistant: bool = False
+    # Whether the template writes empty reasoning as ``<think></think>``, and not
+    # just ``</think>`` as if there were none.
+    keeps_empty_reasoning: bool = False
     # Whether the template strips the reasoning.
     trim_reasoning: bool = True
 
@@ -250,7 +248,7 @@ class GLM5Renderer(TokenRenderer):
             elif role == "assistant":
                 self._render_assistant(
                     out,
-                    msg,
+                    messages,
                     i,
                     content,
                     last_ui,
@@ -436,79 +434,47 @@ class GLM5Renderer(TokenRenderer):
 
         return out.rendered(new_messages)
 
+    def _missing_reasoning(
+        self, messages: list[Message], index: int, last_user_index: int
+    ) -> str | None:
+        """What the template takes as the reasoning of a message without any."""
+        return None
+
     def _render_assistant(
         self,
         out: TokenStream,
-        msg,
+        messages: list[Message],
         msg_idx,
         content,
         last_user_index,
     ):
-        reasoning_content = ""
+        msg = messages[msg_idx]
         if isinstance(given := message_reasoning(msg), str):
-            reasoning_content = given
+            reasoning = given
         elif "</think>" in content:
             before, *_, after = content.split("</think>")
-            reasoning_content = before.split("<think>")[-1]
+            reasoning = before.split("<think>")[-1]
             content = after
             if self.trim_reasoning:
-                reasoning_content = reasoning_content.strip("\n")
+                reasoning = reasoning.strip("\n")
                 content = content.lstrip("\n")
+        else:
+            reasoning = self._missing_reasoning(messages, msg_idx, last_user_index)
+        if not self.keeps_empty_reasoning:
+            reasoning = reasoning or None
 
-        # ``<|assistant|>`` is template-injected: the chat template emits
-        # it as the generation prompt at inference, and the model never
-        # samples it. Same for the ``<think>`` open / standalone
-        # ``</think>`` separator that the template wraps around the
-        # assistant body — see the per-branch comments below.
-        #
-        # Invariant on assistant tokens: ``is_content == sampled_mask``.
-        # Every scaffold token here gets ``is_sampled=False/is_content=False``;
-        # every model-sampled emit gets both True.
+        # The generation prompt has ``<|assistant|><think>``, or ``</think>`` if
+        # thinking is off, so the model samples neither. By default the template
+        # keeps the reasoning only after the last user message.
         out.special(self._assistant, msg_idx)
-
-        # Chat-template default: keep ``<think>`` only on the in-flight cycle
-        # (post-last-user). Past-cycle assistants drop their reasoning.
-        # ``clear_thinking=False`` mirrors
-        # the template's per-call ``clear_thinking is defined and not
-        # clear_thinking`` gate: a chat_template_kwarg surface for the
-        # same behaviour, gated explicitly by the caller per render.
-        include_thinking = (
-            msg_idx > last_user_index or not self.config.clear_thinking
-        ) and reasoning_content
-
-        if include_thinking:
-            # ``<think>`` matches the gen-prompt's trailing token at
-            # inference (gen prompt = ``<|assistant|><think>``), so it's
-            # template-injected scaffolding. The reasoning text and the
-            # closing ``</think>`` are what the model actually samples.
+        keeps_reasoning = msg_idx > last_user_index or not self.config.clear_thinking
+        if keeps_reasoning and reasoning is not None:
             out.special(self._think, msg_idx)
             if self.trim_reasoning:
-                reasoning_content = reasoning_content.strip()
-            out.text(reasoning_content, msg_idx, is_sampled=True, is_content=True)
-            out.special(self._think_end, msg_idx, is_sampled=True, is_content=True)
-        elif (
-            self.empty_think_on_last_assistant
-            and msg_idx > last_user_index
-            and self.config.enable_thinking
-        ):
-            # GLM-5.1: wrap the last assistant with an empty <think></think>
-            # even without reasoning, matching the Jinja template. With
-            # ``enable_thinking=True`` the gen prompt already includes
-            # ``<think>``; the model then samples ``</think>`` to close an
-            # empty think block. So ``<think>`` is scaffolding,
-            # ``</think>`` is sampled.
-            #
-            # When ``enable_thinking=False`` the GLM-5.1 template skips
-            # the opening ``<think>`` for the most-recent assistant too
-            # — it emits only the lone ``</think>`` separator (and the
-            # gen prompt likewise switches to ``</think>``). Fall
-            # through to the else branch below so we match.
-            out.special(self._think, msg_idx)
+                reasoning = reasoning.strip()
+            out.text(reasoning, msg_idx, is_sampled=True, is_content=True)
             out.special(self._think_end, msg_idx, is_sampled=True, is_content=True)
         else:
-            # Lone ``</think>`` separator the template injects when no
-            # reasoning is rendered (historical assistants, GLM-5 default
-            # with no thinking). Not sampled.
             out.special(self._think_end, msg_idx)
 
         if content.strip():
@@ -601,9 +567,9 @@ class GLM51Renderer(GLM5Renderer):
 
     Diverges from GLM-5 in three places:
 
-    - The most-recent assistant turn is wrapped with an empty
-      ``<think></think>`` block even when no ``reasoning_content`` is
-      supplied. Historical assistants collapse to just ``</think>``.
+    - A message with empty reasoning has ``<think></think>``. So does one
+      without reasoning after the last user message, and earlier if another
+      message of the same turn has some.
     - Tool specs are unwrapped before serialisation: if the caller
       passes the OpenAI ``{"type":"function","function":{…}}`` envelope,
       only the inner ``function`` payload is rendered (minus
@@ -611,9 +577,22 @@ class GLM51Renderer(GLM5Renderer):
     - Whitespace around the reasoning is kept.
     """
 
-    empty_think_on_last_assistant = True
+    keeps_empty_reasoning = True
     trim_reasoning = False
     _config_cls = GLM51RendererConfig
+
+    def _missing_reasoning(
+        self, messages: list[Message], index: int, last_user_index: int
+    ) -> str | None:
+        if index > last_user_index:
+            return "" if self.config.enable_thinking else None
+        users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
+        start = max((i for i in users if i < index), default=None)
+        if start is None:
+            return None
+        turn = messages[start : next(i for i in users if i > index)]
+        reasoned = any(isinstance(message_reasoning(m), str) for m in turn)
+        return "" if reasoned else None
 
     @staticmethod
     def _format_tool_spec(tool: ToolSpec) -> str:
@@ -800,11 +779,12 @@ class GLM53Renderer(GLM5Renderer):
     def _render_assistant(
         self,
         out: TokenStream,
-        msg,
+        messages: list[Message],
         msg_idx,
         content,
         last_user_index,
     ):
+        msg = messages[msg_idx]
         reasoning_content = ""
         has_reasoning = False
         if isinstance(given := message_reasoning(msg), str):

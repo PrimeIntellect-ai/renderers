@@ -338,11 +338,7 @@ class Qwen3VLRenderer(TokenRenderer):
                 em.special(self._im_end)
                 em.text("\n")
             elif role == "system":
-                em.special(self._im_start)
-                em.text("system\n")
-                render_media_content(msg.get("content"))
-                em.special(self._im_end)
-                em.text("\n")
+                continue  # The template drops all but the first message's.
             elif role == "tool":
                 self._render_tool(new_messages, i, em, render_media_content)
             else:

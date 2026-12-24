@@ -890,6 +890,13 @@ def render_order(renderer: object, messages: list[Message]) -> list[int] | None:
     return method(messages)
 
 
+def system_messages_first(messages: list[Message]) -> list[int]:
+    """The order of templates that put all system messages at the front."""
+    return sorted(
+        range(len(messages)), key=lambda i: messages[i].get("role") != "system"
+    )
+
+
 _IS_MULTIMODAL_BY_TYPE: dict[type, bool] = {}
 
 

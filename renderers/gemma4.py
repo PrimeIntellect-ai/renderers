@@ -21,6 +21,7 @@ their revision has no such prefill.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from itertools import pairwise
 from typing import Any
 
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
@@ -561,6 +562,20 @@ class Gemma4Renderer(TokenRenderer):
                 assistant_body=assistant_body,
             )
 
+    def render_order(self, messages: list[Message]) -> list[int] | None:
+        """See :func:`renderers.render_order`."""
+        # Tool results come between the calls and the rest of a message: its text,
+        # and the end of the turn unless the next assistant message continues it.
+        for i, (message, following) in enumerate(pairwise(messages)):
+            if message.get("tool_calls") and following.get("role") == "tool":
+                later = (m.get("role") for m in messages[i + 1 :])
+                next_role = next(
+                    (role for role in later if role != "tool"), "assistant"
+                )
+                if message.get("content") or next_role != "assistant":
+                    return None
+        return list(range(len(messages)))
+
     def _render_messages(
         self,
         messages: list[Message],
@@ -832,6 +847,11 @@ class Gemma4Renderer(TokenRenderer):
             prompt += [*thought, self._channel_end]
         return prompt
 
+    @staticmethod
+    def _thought(text: str) -> str:
+        """The reasoning without the label of its channel."""
+        return "" if text == "thought" else text.removeprefix("thought\n").strip()
+
     def _decode(self, token_ids: list[int]) -> str:
         if not token_ids:
             return ""
@@ -933,7 +953,10 @@ class Gemma4Renderer(TokenRenderer):
             tool_start_closes_reasoning=True,
         )
         if boundary.is_open:
-            reasoning = (boundary.text or "").removeprefix("thought\n").strip()
+            text = boundary.text or ""
+            # The prompt has the label already if the text continues its channel.
+            labeled = not prefilled_thinking or ids[:1] == [self._channel_start]
+            reasoning = self._thought(text) if labeled else text.strip()
             return ParsedResponse(
                 content="",
                 reasoning_content=reasoning,
@@ -953,8 +976,7 @@ class Gemma4Renderer(TokenRenderer):
         if ids and ids[0] == self._channel_start:
             channel_end = thought_end(1)
             thought = ids[1:] if channel_end == -1 else ids[1:channel_end]
-            # As text: the newline can be one token with those that follow it.
-            reasoning = self._decode(thought).removeprefix("thought\n").strip()
+            reasoning = self._thought(self._decode(thought))
             if channel_end == -1:
                 return ParsedResponse(
                     content="",

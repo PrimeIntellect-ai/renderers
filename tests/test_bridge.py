@@ -18,7 +18,9 @@ from functools import lru_cache
 import pytest
 from parity import models_for
 
+from renderers import create_renderer
 from renderers.base import MODEL_RENDERER_MAP
+from tests.model_assets import load_test_tokenizer
 
 _BRIDGE_MODELS = [(case.model, case.renderer) for case in models_for("bridge")]
 
@@ -412,3 +414,48 @@ def test_bridge_matches_full_render(model, cut_off):
     assert bridged.token_ids == renderer.render_ids(
         messages, add_generation_prompt=True
     )
+
+
+@pytest.mark.model
+@pytest.mark.parametrize("effort", [{"low_effort": True}, {"medium_effort": True}])
+def test_nemotron_bridges_tool_results_with_an_effort_hint(effort):
+    """The hint is in the last user message, which a tool result does not change."""
+    size = "Super-120B-A12B" if "low_effort" in effort else "Ultra-550B-A55B"
+    tokenizer = load_test_tokenizer(f"nvidia/NVIDIA-Nemotron-3-{size}-BF16")
+    renderer = create_renderer(tokenizer, chat_template_kwargs=effort)
+    call = {"id": "a", "function": {"name": "f", "arguments": {}}}
+    user = {"role": "user", "content": "Go."}
+    message = {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "Hm.",
+        "tool_calls": [call],
+    }
+    result = {"role": "tool", "tool_call_id": "a", "content": "Done."}
+    prompt = renderer.render_ids([user], add_generation_prompt=True)
+    turn = renderer.render([user, message])
+    end = max(i for i, sampled in enumerate(turn.sampled_mask) if sampled) + 1
+    completion = turn.token_ids[len(prompt) : end]
+
+    bridged = renderer.bridge_to_next_turn(prompt, completion, [result])
+    assert bridged is not None
+    assert bridged.token_ids == renderer.render_ids(
+        [user, message, result], add_generation_prompt=True
+    )
+    assert renderer.bridge_to_next_turn(prompt, completion, [result, user]) is None
+
+
+@pytest.mark.model
+def test_qwen3_vl_bridge_drops_a_later_system_message():
+    """Like its template."""
+    renderer = create_renderer(load_test_tokenizer("Qwen/Qwen3-VL-4B-Instruct"))
+    prompt = renderer.render_ids(
+        [{"role": "user", "content": "Hi"}], add_generation_prompt=True
+    )
+    system = {"role": "system", "content": "Be kind."}
+    user = {"role": "user", "content": "Bye"}
+    completion = renderer.get_stop_token_ids()[:1]
+    with_system = renderer.bridge_to_next_turn(prompt, completion, [system, user])
+    without = renderer.bridge_to_next_turn(prompt, completion, [user])
+    assert with_system is not None and without is not None
+    assert with_system.token_ids == without.token_ids

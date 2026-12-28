@@ -825,7 +825,7 @@ def parse_glm(
     unknown-name calls (``vllm/parser/glm47_moe.py``,
     ``ParserEngine._is_valid_tool_name``) — so a completion that yields no
     tool call from the engine also yields no ``OK`` call here, and
-    downstream finish-reason promotion (``renderers/client.py``) agrees
+    downstream finish-reason promotion (verifiers' ``TrainClient``) agrees
     with an OpenAI chat-completions client talking to the same engine.
     Notably this covers the missing-``<arg_key>`` shape
     (``<tool_call>bash\\n<arg_value>...</arg_value></tool_call>``): both

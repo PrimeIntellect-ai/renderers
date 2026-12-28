@@ -6,7 +6,6 @@ except ImportError:
     # installs always have it.
     __version__ = "0+unknown"
 
-from typing import TYPE_CHECKING
 
 from renderers.base import (
     MULTIMODAL_MODELS,
@@ -89,14 +88,10 @@ from renderers.configs import (
 )
 from renderers.custom import custom_renderer_config, load_custom_renderer, load_target
 
-if TYPE_CHECKING:
-    from renderers.client import MalformedGenerateResponseError, OverlongPromptError
-
-# Concrete renderer classes and the HTTP client's errors are lazy-loaded so that
-# consumers needing only the config layer (``RendererConfig`` discriminated union)
-# import neither every renderer module nor the OpenAI client. Renderer tokenizer
-# annotations use the local ``Tokenizer`` protocols, so resolving a text renderer
-# remains safe when the optional
+# Concrete renderer classes are lazy-loaded so that consumers needing only the
+# config layer (``RendererConfig`` discriminated union) don't import every
+# renderer module. Renderer tokenizer annotations use the local ``Tokenizer``
+# protocols, so resolving a text renderer remains safe when the optional
 # ``transformers`` dependency is absent. ``__getattr__`` (PEP 562) resolves the
 # names on first attribute access, while ``renderers.base._populate_registry``
 # handles lazy registration for ``create_renderer``.
@@ -125,13 +120,11 @@ _LAZY_EXPORTS: dict[str, str] = {
     "LagunaXS21Renderer": "renderers.laguna_xs2",
     "LagunaXS2Renderer": "renderers.laguna_xs2",
     "Llama3Renderer": "renderers.llama_3",
-    "MalformedGenerateResponseError": "renderers.client",
     "MiniMaxM2Renderer": "renderers.minimax_m2",
     "MuseGlimmerRenderer": "renderers.muse_glimmer",
     "Nemotron35Renderer": "renderers.nemotron3",
     "Nemotron3Renderer": "renderers.nemotron3",
     "Nemotron3UltraRenderer": "renderers.nemotron3",
-    "OverlongPromptError": "renderers.client",
     "PrimeQwen3Renderer": "renderers.prime_qwen3",
     "Qwen35Renderer": "renderers.qwen35",
     "Qwen36Renderer": "renderers.qwen36",
@@ -215,7 +208,6 @@ __all__ = [
     "Llama3Renderer",
     "Llama3RendererConfig",
     "MULTIMODAL_MODELS",
-    "MalformedGenerateResponseError",
     "Message",
     "MiniMaxM2Renderer",
     "MiniMaxM2RendererConfig",
@@ -229,7 +221,6 @@ __all__ = [
     "Nemotron3UltraRenderer",
     "Nemotron3UltraRendererConfig",
     "OffsetTokenizer",
-    "OverlongPromptError",
     "ParsedResponse",
     "ParsedToolCall",
     "PrimeQwen3Renderer",

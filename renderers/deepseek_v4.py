@@ -33,7 +33,6 @@ from renderers.base import (
     extract_message_tool_names,
     load_json,
     message_reasoning,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
@@ -440,7 +439,7 @@ class DeepSeekV4Renderer(TokenRenderer):
             f"</{self._invoke_tag}>"
         )
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
@@ -464,9 +463,6 @@ class DeepSeekV4Renderer(TokenRenderer):
         add_bos: bool,
         add_preamble: bool,
     ) -> RenderedTokens:
-        if not messages:
-            raise ValueError("No messages provided.")
-
         logical_messages = _prepare_messages(messages)
         if not logical_messages:
             raise ValueError("No renderable messages provided.")
@@ -824,7 +820,7 @@ class DeepSeekV4Renderer(TokenRenderer):
     def get_stop_token_ids(self) -> list[int]:
         return [self._eos]
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -837,13 +833,6 @@ class DeepSeekV4Renderer(TokenRenderer):
         tool calls, in order. A full render sorts parallel tool results by them, and the
         IDs cannot be recovered from the sampled tokens, so without them several results
         in a row are declined."""
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or reject_assistant_in_extension(new_messages)
-        ):
-            return None
-
         boundary = self.parse_response(
             previous_completion_ids, prompt_ids=previous_prompt_ids, tools=tools
         )

@@ -47,7 +47,6 @@ from renderers.base import (
     RenderedTokens,
     ToolSpec,
     Tokenizer,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
@@ -165,16 +164,13 @@ class Llama3Renderer(TokenRenderer):
     # render
     # ------------------------------------------------------------------
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
-        if not messages:
-            raise ValueError("No messages provided.")
-
         out = TokenStream(self._tokenizer)
 
         # ── 0. BOS ──────────────────────────────────────────────────
@@ -345,7 +341,7 @@ class Llama3Renderer(TokenRenderer):
     # bridge_to_next_turn
     # ------------------------------------------------------------------
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -353,12 +349,6 @@ class Llama3Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
     ) -> RenderedTokens | None:
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or reject_assistant_in_extension(new_messages)
-        ):
-            return None
         if should_rerender_for_thinking_retention(
             self.effective_thinking_retention,
             new_messages,

@@ -29,7 +29,6 @@ from renderers.base import (
     ToolSpec,
     load_json,
     message_reasoning,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
@@ -273,16 +272,13 @@ class Nemotron3Renderer(TokenRenderer):
     # Core render method
     # ------------------------------------------------------------------
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
-        if not messages:
-            raise ValueError("No messages provided.")
-
         original_messages = list(messages)
         # Always ensure an empty system message is present.
         messages, auto_system_injected = self._normalize_messages(messages)
@@ -469,7 +465,7 @@ class Nemotron3Renderer(TokenRenderer):
             stop.append(self._endoftext)
         return stop
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -477,16 +473,11 @@ class Nemotron3Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
     ) -> RenderedTokens | None:
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or reject_assistant_in_extension(new_messages)
-            # An active effort hint rides on the *last* user message. Appending
-            # a new turn can move which user is last, which would strand the
-            # hint on the frozen previous prompt — the append-only bridge can't
-            # rewrite it. Bail so the caller does a full, correct re-render.
-            or self._effort_hint
-        ):
+        # An active effort hint rides on the *last* user message. Appending a new
+        # turn can move which user is last, which would strand the hint on the
+        # frozen previous prompt — the append-only bridge can't rewrite it. Bail
+        # so the caller does a full, correct re-render.
+        if self._effort_hint:
             return None
 
         boundary = scan_reasoning(
@@ -818,7 +809,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
                 rendered.append(str(item.get("text") or ""))
         return "".join(rendered), image_parts
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
@@ -835,7 +826,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
                 message = {**message, "content": text}
             transformed.append(message)
 
-        rendered = super().render(
+        rendered = super()._render_messages(
             transformed, tools=tools, add_generation_prompt=add_generation_prompt
         )
         if not images:
@@ -853,7 +844,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
         ]
         return replace(rendered, media=media)
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -868,7 +859,7 @@ class Nemotron35Renderer(Nemotron3Renderer):
         )
         if has_new_images:
             return None
-        return super().bridge_to_next_turn(
+        return super()._bridge(
             previous_prompt_ids,
             previous_completion_ids,
             new_messages,

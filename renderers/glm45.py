@@ -21,7 +21,6 @@ from renderers.base import (
     ToolSpec,
     load_json,
     message_reasoning,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     unmark_prefill,
@@ -111,16 +110,13 @@ class GLM45Renderer(TokenRenderer):
                 return i
         return -1
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
-        if not messages:
-            raise ValueError("No messages provided.")
-
         out = TokenStream(self._tokenizer)
 
         # ── Prefix ──────────────────────────────────────────────────
@@ -227,7 +223,7 @@ class GLM45Renderer(TokenRenderer):
     def get_stop_token_ids(self) -> list[int]:
         return [self._endoftext, self._user, self._observation]
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -235,13 +231,6 @@ class GLM45Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
     ) -> RenderedTokens | None:
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or reject_assistant_in_extension(new_messages)
-        ):
-            return None
-
         boundary = self.parse_response(
             previous_completion_ids, prompt_ids=previous_prompt_ids, tools=tools
         )

@@ -235,8 +235,11 @@ def test_video_and_audio_are_rejected(part, role):
     messages = [{"role": role, "content": [part]}]
     with pytest.raises(NotImplementedError, match=part["type"]):
         _render(messages)
+    if role == "assistant":  # these always need a full render
+        assert renderer.bridge_to_next_turn([1], [2], messages) is None
+        return
     with pytest.raises(NotImplementedError, match=part["type"]):
-        renderer.bridge_to_next_turn([], [], messages)
+        renderer.bridge_to_next_turn([1], [2], messages)
 
 
 def test_assistant_images_are_rejected():
@@ -244,8 +247,7 @@ def test_assistant_images_are_rejected():
     messages = [{"role": "assistant", "content": [IMAGE]}]
     with pytest.raises(NotImplementedError, match="images in 'assistant' messages"):
         renderer.render(messages)
-    with pytest.raises(NotImplementedError, match="images in 'assistant' messages"):
-        renderer.bridge_to_next_turn([], [], messages)
+    assert renderer.bridge_to_next_turn([1], [2], messages) is None
 
 
 def _parallel_image_results(layout="separate"):
@@ -578,7 +580,7 @@ def test_nested_media_validation(part):
     with pytest.raises(NotImplementedError, match=part["type"]):
         _render(messages)
     with pytest.raises(NotImplementedError, match=part["type"]):
-        renderer.bridge_to_next_turn([], [], messages[2:])
+        renderer.bridge_to_next_turn([1], [2], messages[2:])
 
 
 def _parallel_text_results(result_ids):

@@ -27,7 +27,6 @@ from renderers.base import (
     extract_message_tool_names,
     load_json,
     message_reasoning,
-    reject_assistant_in_extension,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
 )
@@ -186,16 +185,13 @@ class GLM5Renderer(TokenRenderer):
         """
         return json.dumps(tool, ensure_ascii=False)
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
-        if not messages:
-            raise ValueError("No messages provided.")
-
         out = TokenStream(self._tokenizer)
 
         # ── Prefix ──────────────────────────────────────────────────
@@ -353,7 +349,7 @@ class GLM5Renderer(TokenRenderer):
     def get_stop_token_ids(self) -> list[int]:
         return [self._endoftext, self._user, self._observation]
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -361,13 +357,6 @@ class GLM5Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
     ) -> RenderedTokens | None:
-        if (
-            not previous_prompt_ids
-            or not new_messages
-            or reject_assistant_in_extension(new_messages)
-        ):
-            return None
-
         boundary = self.parse_response(
             previous_completion_ids, prompt_ids=previous_prompt_ids, tools=tools
         )
@@ -746,7 +735,7 @@ class GLM53Renderer(GLM5Renderer):
     # the previous assistant message should pass its tool-call IDs.
     supports_previous_tool_call_ids = True
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -787,7 +776,7 @@ class GLM53Renderer(GLM5Renderer):
         ):
             # Media of reordered results would have to be reordered with them.
             return None
-        bridged = super().bridge_to_next_turn(
+        bridged = super()._bridge(
             previous_prompt_ids,
             previous_completion_ids,
             [new_messages[i] for i in order],
@@ -958,7 +947,7 @@ class GLM53FlashRenderer(GLM53Renderer):
                 out.special(self._end_of_image, msg_idx)
         out.text(text, msg_idx, is_content=True)
 
-    def render(
+    def _render_messages(
         self,
         messages: list[Message],
         *,
@@ -966,11 +955,11 @@ class GLM53FlashRenderer(GLM53Renderer):
         add_generation_prompt: bool = False,
     ) -> RenderedTokens:
         self._validate_media(messages)
-        return super().render(
+        return super()._render_messages(
             messages, tools=tools, add_generation_prompt=add_generation_prompt
         )
 
-    def bridge_to_next_turn(
+    def _bridge(
         self,
         previous_prompt_ids: list[int],
         previous_completion_ids: list[int],
@@ -980,7 +969,7 @@ class GLM53FlashRenderer(GLM53Renderer):
         previous_tool_call_ids: Sequence[str] | None = None,
     ) -> RenderedTokens | None:
         self._validate_media(new_messages)
-        return super().bridge_to_next_turn(
+        return super()._bridge(
             previous_prompt_ids,
             previous_completion_ids,
             new_messages,

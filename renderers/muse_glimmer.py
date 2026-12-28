@@ -51,6 +51,7 @@ from renderers.base import (
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
+    name_and_arguments,
 )
 from renderers.configs import MuseGlimmerRendererConfig
 from renderers.qwen3_vl import IMAGE_TYPES
@@ -131,26 +132,6 @@ def _namespace(name: str) -> str:
     return name.split(".")[0]
 
 
-def _arguments(tool_call: Mapping[str, Any]) -> Mapping[str, Any]:
-    fn = tool_call.get("function") or {}
-    args = fn.get("arguments")
-    if isinstance(args, str):
-        # The template requires a mapping; accept OpenAI-style JSON strings.
-        try:
-            args = load_json(args) if args.strip() else {}
-        except ValueError as exc:
-            raise ValueError(
-                "Muse Glimmer tool_call.function.arguments must be a JSON object"
-            ) from exc
-    if args is None:
-        args = {}
-    if not isinstance(args, Mapping):
-        raise ValueError(
-            "Muse Glimmer tool_call.function.arguments must be a dict (mapping)"
-        )
-    return args
-
-
 def _atem_value(value: Any) -> str:
     """One ``<atem:parameter>`` body, as the template prints it."""
     if isinstance(value, bool):
@@ -163,9 +144,9 @@ def _atem_value(value: Any) -> str:
 
 
 def _atem(tool_call: Mapping[str, Any]) -> str:
-    name = (tool_call.get("function") or {}).get("name", "")
+    name, arguments = name_and_arguments(tool_call)
     out = f'<atem:function_calls>\n<atem:invoke name="{name}">\n'
-    for key, value in _arguments(tool_call).items():
+    for key, value in arguments.items():
         out += f'<atem:parameter name="{key}">{_atem_value(value)}</atem:parameter>\n'
     return out + "</atem:invoke>\n</atem:function_calls>"
 

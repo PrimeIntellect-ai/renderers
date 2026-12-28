@@ -39,6 +39,7 @@ from renderers.base import (
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    name_and_arguments,
 )
 from renderers.configs import (
     BaseRendererConfig,
@@ -410,14 +411,8 @@ class Qwen3Renderer(TokenRenderer):
         out.ids(body_ids[n:], msg_idx, is_sampled=True, is_content=True)
 
         for tc_idx, tc in enumerate(tool_calls):
-            func = tc.get("function") or tc
-            name = func.get("name", "")
-            arguments = func.get("arguments", {})
-            args_str = (
-                json.dumps(arguments, ensure_ascii=False)
-                if not isinstance(arguments, str)
-                else arguments
-            )
+            name, arguments = name_and_arguments(tc)
+            args_str = json.dumps(arguments, ensure_ascii=False)
             if tc_idx > 0:
                 out.text("\n", msg_idx, is_sampled=True, is_content=True)
             out.special(self._tool_call, msg_idx, is_sampled=True, is_content=True)

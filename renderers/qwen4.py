@@ -34,11 +34,11 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    load_json,
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    name_and_arguments,
 )
 from renderers.configs import Qwen4RendererConfig
 from renderers.parsing import parse_qwen4
@@ -186,37 +186,6 @@ def _has_multi_tool_run(messages: Sequence[Message]) -> bool:
         else:
             run_len = 0
     return False
-
-
-def _tc_fields(tool_call: Mapping[str, Any]) -> tuple[str, Any]:
-    fn = tool_call.get("function")
-    if isinstance(fn, Mapping):
-        return str(fn.get("name", "")), fn.get("arguments")
-    return str(tool_call.get("name", "")), tool_call.get("arguments")
-
-
-def _normalize_arguments(arguments: Any) -> list[tuple[str, Any]]:
-    if arguments is None:
-        return []
-    if isinstance(arguments, str):
-        stripped = arguments.strip()
-        if not stripped:
-            return []
-        try:
-            arguments = load_json(stripped)
-        except ValueError as exc:
-            raise ValueError(f"tool arguments not valid JSON: {arguments!r}") from exc
-    if isinstance(arguments, Mapping):
-        return list(arguments.items())
-    if isinstance(arguments, list):
-        pairs: list[tuple[str, Any]] = []
-        for item in arguments:
-            if isinstance(item, Mapping):
-                pairs.extend(item.items())
-            else:
-                raise ValueError(f"list argument element must be dict, got {item!r}")
-        return pairs
-    raise ValueError(f"unsupported arguments type: {type(arguments)}")
 
 
 def _reasoning_to_text(reasoning: Any) -> str:
@@ -537,10 +506,9 @@ class Qwen4Renderer(TokenRenderer):
                     )
 
                 for tc in msg.get("tool_calls") or []:
-                    name, arguments = _tc_fields(tc)
-                    pairs = _normalize_arguments(arguments)
+                    name, arguments = name_and_arguments(tc)
                     body_parts = ["<function=", name, ">\n"]
-                    for key, value in pairs:
+                    for key, value in arguments.items():
                         body_parts.extend(
                             (
                                 "<parameter=",

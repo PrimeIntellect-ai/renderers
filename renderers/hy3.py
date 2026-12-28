@@ -35,11 +35,11 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    load_json,
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     system_messages_first,
+    name_and_arguments,
 )
 from renderers.configs import Hy3RendererConfig, ResolvedThinkingRetention
 from renderers.parsing import parse_hy3
@@ -383,44 +383,30 @@ class Hy3Renderer(TokenRenderer):
                 out.special(self._eos, msg_idx, is_sampled=True, is_content=True)
 
     def _emit_tool_call(self, out: TokenStream, tc: Any, msg_idx: int) -> None:
-        func = tc.get("function") or tc
-        name = func.get("name", "")
-        arguments = func.get("arguments", {})
+        name, arguments = name_and_arguments(tc)
 
         out.special(self._tool_call, msg_idx, is_sampled=True, is_content=True)
         out.text(name, msg_idx, is_sampled=True, is_content=True)
         out.special(self._tool_sep, msg_idx, is_sampled=True, is_content=True)
         out.text("\n", msg_idx, is_sampled=True, is_content=True)
 
-        # OpenAI canonical form serialises ``arguments`` as a JSON string;
-        # parse it so per-argument rendering still fires.
-        if isinstance(arguments, str):
-            try:
-                arguments = load_json(arguments)
-            except ValueError:
-                arguments = {}
-        if isinstance(arguments, dict):
-            for key, value in arguments.items():
-                out.special(self._arg_key, msg_idx, is_sampled=True, is_content=True)
-                out.text(key, msg_idx, is_sampled=True, is_content=True)
-                out.special(
-                    self._arg_key_end, msg_idx, is_sampled=True, is_content=True
+        for key, value in arguments.items():
+            out.special(self._arg_key, msg_idx, is_sampled=True, is_content=True)
+            out.text(key, msg_idx, is_sampled=True, is_content=True)
+            out.special(self._arg_key_end, msg_idx, is_sampled=True, is_content=True)
+            out.text("\n", msg_idx, is_sampled=True, is_content=True)
+            out.special(self._arg_value, msg_idx, is_sampled=True, is_content=True)
+            if isinstance(value, str):
+                out.text(value, msg_idx, is_sampled=True, is_content=True)
+            else:
+                out.text(
+                    json.dumps(value, ensure_ascii=False),
+                    msg_idx,
+                    is_sampled=True,
+                    is_content=True,
                 )
-                out.text("\n", msg_idx, is_sampled=True, is_content=True)
-                out.special(self._arg_value, msg_idx, is_sampled=True, is_content=True)
-                if isinstance(value, str):
-                    out.text(value, msg_idx, is_sampled=True, is_content=True)
-                else:
-                    out.text(
-                        json.dumps(value, ensure_ascii=False),
-                        msg_idx,
-                        is_sampled=True,
-                        is_content=True,
-                    )
-                out.special(
-                    self._arg_value_end, msg_idx, is_sampled=True, is_content=True
-                )
-                out.text("\n", msg_idx, is_sampled=True, is_content=True)
+            out.special(self._arg_value_end, msg_idx, is_sampled=True, is_content=True)
+            out.text("\n", msg_idx, is_sampled=True, is_content=True)
         out.special(self._tool_call_end, msg_idx, is_sampled=True, is_content=True)
         out.text("\n", msg_idx, is_sampled=True, is_content=True)
 

@@ -28,12 +28,12 @@ from renderers.base import (
     Tokenizer,
     ToolSpec,
     introduces_user_query,
-    load_json,
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
     unmark_prefill,
+    name_and_arguments,
 )
 from renderers.configs import (
     Nemotron3RendererConfig,
@@ -671,26 +671,16 @@ class Nemotron3Renderer(TokenRenderer):
     @staticmethod
     def _format_tool_call(tc: dict[str, Any]) -> str:
         """Render one tool call as ``<tool_call>…</tool_call>\\n`` XML."""
-        func = tc.get("function") or tc
-        name = func.get("name", "")
-        arguments = func.get("arguments", {})
-        # OpenAI canonical form: arguments is a JSON string. Parse it so the
-        # per-argument rendering below still works.
-        if isinstance(arguments, str):
-            try:
-                arguments = load_json(arguments)
-            except ValueError:
-                arguments = {}
+        name, arguments = name_and_arguments(tc)
         parts = ["<tool_call>\n<function=" + name + ">\n"]
-        if isinstance(arguments, dict):
-            for arg_name, arg_value in arguments.items():
-                if isinstance(arg_value, (dict, list)):
-                    value_str = json.dumps(arg_value, ensure_ascii=False)
-                else:
-                    value_str = str(arg_value)
-                parts.append(
-                    "<parameter=" + arg_name + ">\n" + value_str + "\n</parameter>\n"
-                )
+        for arg_name, arg_value in arguments.items():
+            if isinstance(arg_value, (dict, list)):
+                value_str = json.dumps(arg_value, ensure_ascii=False)
+            else:
+                value_str = str(arg_value)
+            parts.append(
+                "<parameter=" + arg_name + ">\n" + value_str + "\n</parameter>\n"
+            )
         parts.append("</function>\n</tool_call>\n")
         return "".join(parts)
 

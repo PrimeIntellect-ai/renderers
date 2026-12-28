@@ -34,6 +34,7 @@ from renderers.base import (
     should_rerender_for_thinking_retention,
     system_messages_first,
     trim_to_turn_close,
+    name_and_arguments,
 )
 from renderers.configs import DeepSeekV3RendererConfig
 from renderers.parsing import parse_deepseek_v3
@@ -373,14 +374,8 @@ class DeepSeekV3Renderer(TokenRenderer):
             for tc_idx, tc in enumerate(tool_calls):
                 if tc_idx > 0:
                     out.text("\n", msg_idx, is_sampled=True, is_content=True)
-                func = tc.get("function") or tc
-                name = func.get("name", "")
-                arguments = func.get("arguments", {})
-                args_str = (
-                    json.dumps(arguments, ensure_ascii=False)
-                    if not isinstance(arguments, str)
-                    else arguments
-                )
+                name, arguments = name_and_arguments(tc)
+                args_str = json.dumps(arguments, ensure_ascii=False)
                 # Format: <｜tool▁call▁begin｜>function<｜tool▁sep｜>{name}\n```json\n{args}\n```<｜tool▁call▁end｜>
                 # tool_sep is a special token; type ("function") and name+args are plain text.
                 out.special(

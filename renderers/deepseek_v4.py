@@ -31,11 +31,11 @@ from renderers.base import (
     ToolSpec,
     encode_with_offsets,
     extract_message_tool_names,
-    load_json,
     message_reasoning,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
+    name_and_arguments,
 )
 from renderers.configs import DeepSeekV4RendererConfig
 from renderers.parsing import parse_deepseek_v4
@@ -398,15 +398,8 @@ class DeepSeekV4Renderer(TokenRenderer):
         return next(systems, None)
 
     @staticmethod
-    def _tool_call_arguments(raw_arguments: Any) -> Any:
-        if isinstance(raw_arguments, str):
-            try:
-                return load_json(raw_arguments)
-            except (ValueError, TypeError):
-                return {"arguments": raw_arguments}
-        if isinstance(raw_arguments, Mapping):
-            return dict(raw_arguments)
-        return {"arguments": raw_arguments}
+    def _name_and_arguments(tool_call: Mapping[str, Any]) -> tuple[str, dict]:
+        return name_and_arguments(tool_call)
 
     def _render_tools(self, tools: list[ToolSpec]) -> str:
         schemas = [_json(dict(_tool_function(tool))) for tool in tools]
@@ -420,9 +413,7 @@ class DeepSeekV4Renderer(TokenRenderer):
         )
 
     def _render_tool_call(self, tool_call: Mapping[str, Any]) -> str:
-        function = _tool_call_function(tool_call)
-        name = function.get("name")
-        arguments = self._tool_call_arguments(function.get("arguments", {}))
+        name, arguments = self._name_and_arguments(tool_call)
 
         params: list[str] = []
         for key, value in arguments.items():

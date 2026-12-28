@@ -43,6 +43,7 @@ from renderers.base import (
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
     unmark_prefill,
+    name_and_arguments,
 )
 from renderers.configs import KimiK25RendererConfig
 from renderers.parsing import (
@@ -1087,13 +1088,8 @@ class KimiK25Renderer(TokenRenderer):
                 is_content=True,
             )
             for tc in tool_calls:
-                func = tc.get("function") or tc
-                arguments = func.get("arguments", {})
-                args_str = (
-                    json.dumps(arguments, ensure_ascii=False)
-                    if not isinstance(arguments, str)
-                    else arguments
-                )
+                _, arguments = name_and_arguments(tc)
+                args_str = json.dumps(arguments, ensure_ascii=False)
                 # Template emits ``tool_call['id']`` verbatim — empty when
                 # missing. Round-trip requires caller to pass id in
                 # ``functions.{name}:{idx}`` form (Kimi's parser recovers

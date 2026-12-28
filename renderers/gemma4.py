@@ -40,6 +40,7 @@ from renderers.base import (
     should_rerender_for_thinking_retention,
     trim_to_turn_close,
     unmark_prefill,
+    name_and_arguments,
 )
 
 from renderers.configs import Gemma4RendererConfig
@@ -217,23 +218,6 @@ def _strip_thinking(text: str) -> str:
         else:
             result += part
     return result.strip()
-
-
-def _coerce_tool_arguments(arguments: Any) -> Mapping[str, Any]:
-    if arguments is None:
-        return {}
-    if isinstance(arguments, Mapping):
-        return arguments
-    if isinstance(arguments, str):
-        try:
-            parsed = load_json(arguments)
-        except ValueError as exc:
-            raise TypeError(
-                "Gemma 4 tool_calls[].function.arguments must be a JSON object."
-            ) from exc
-        if isinstance(parsed, Mapping):
-            return parsed
-    raise TypeError("Gemma 4 tool_calls[].function.arguments must be a JSON object.")
 
 
 class _ArgumentParser:
@@ -708,9 +692,7 @@ class Gemma4Renderer(TokenRenderer):
             tool_calls = msg.get("tool_calls") or []
             if tool_calls:
                 for tool_call in tool_calls:
-                    function = tool_call.get("function") or tool_call
-                    name = function.get("name") or ""
-                    arguments = _coerce_tool_arguments(function.get("arguments"))
+                    name, arguments = name_and_arguments(tool_call)
                     body = (
                         "call:" + name + _format_argument(arguments, escape_keys=False)
                     )

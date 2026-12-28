@@ -98,8 +98,10 @@ class DeepSeekV41Renderer(DeepSeekV4Renderer):
         return 0 if messages[0].role == "system" else None
 
     @staticmethod
-    def _tool_call_arguments(raw_arguments: Any) -> Any:
-        arguments = raw_arguments
+    def _name_and_arguments(tool_call: Mapping[str, Any]) -> tuple[str, dict]:
+        function = tool_call.get("function") or tool_call
+        name = function.get("name") or ""
+        arguments = raw_arguments = function.get("arguments", {})
         # A JSON string, possibly double-encoded.
         for _ in range(2):
             if not isinstance(arguments, str):
@@ -109,8 +111,8 @@ class DeepSeekV41Renderer(DeepSeekV4Renderer):
             except ValueError:
                 break
         if isinstance(arguments, Mapping):
-            return dict(arguments)
-        return {"arguments": raw_arguments}
+            return name, dict(arguments)
+        return name, {"arguments": raw_arguments}
 
     def _render_messages(
         self,

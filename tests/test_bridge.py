@@ -367,3 +367,48 @@ def test_bridge_keeps_thinking_when_history_kwarg_disables_truncation():
 def teardown_module():
     """Release model resources when this module finishes, not at process exit."""
     _load.cache_clear()
+
+
+@pytest.mark.model
+@pytest.mark.parametrize("cut_off", [False, True])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "poolside/Laguna-XS.2",
+        "poolside/Laguna-M.1",
+        "THUDM/GLM-4.5-Air",
+        "zai-org/GLM-5",
+        "zai-org/GLM-5.3",
+    ],
+)
+def test_bridge_matches_full_render(model, cut_off):
+    """Also if the model was cut off before the token that ends its turn."""
+    from renderers import create_renderer
+
+    tokenizer, _ = _load(model, MODEL_RENDERER_MAP[model])
+    # GLM-5.3 always thinks.
+    kwargs = None if model == "zai-org/GLM-5.3" else {"enable_thinking": True}
+    renderer = create_renderer(tokenizer, chat_template_kwargs=kwargs)
+    call = {"name": "get_weather", "arguments": {"city": "Paris"}}
+    messages = [
+        {"role": "user", "content": "Weather in Paris?"},
+        {
+            "role": "assistant",
+            "reasoning_content": "I need the tool.",
+            "content": "",
+            "tool_calls": [{"id": "call_0", "type": "function", "function": call}],
+        },
+        {"role": "tool", "tool_call_id": "call_0", "content": "20 degrees"},
+    ]
+    prompt = renderer.render_ids(messages[:1], add_generation_prompt=True)
+    turn = renderer.render(messages[:2])
+    sampled = [i for i, is_sampled in enumerate(turn.sampled_mask) if is_sampled]
+    completion = turn.token_ids[len(prompt) : sampled[-1] + 1]
+    if cut_off and completion[-1] in renderer.get_stop_token_ids():
+        completion = completion[:-1]
+
+    bridged = renderer.bridge_to_next_turn(prompt, completion, messages[2:])
+    assert bridged is not None
+    assert bridged.token_ids == renderer.render_ids(
+        messages, add_generation_prompt=True
+    )

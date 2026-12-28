@@ -361,44 +361,29 @@ class LagunaXS2Renderer(TokenRenderer):
         ):
             return None
 
-        # The canonical assistant-turn close is ``</assistant>``. ``〈|EOS|〉``
-        # also stops generation; either being the final token means the turn
-        # ended cleanly. Truncation (no stop token at the tail) synthesises
-        # ``</assistant>\n`` — the same scaffold the template emits.
+        # ``〈|EOS|〉`` ends a turn as well. A truncated turn has neither.
         previous_ids = list(previous_prompt_ids) + list(previous_completion_ids)
-        stop_ids = {self._assistant_end, self._eos}
         if (
-            not previous_ids[len(previous_prompt_ids) :]
-            or previous_ids[-1] not in stop_ids
+            not previous_completion_ids
+            or previous_completion_ids[-1] not in self.get_stop_token_ids()
         ):
             previous_ids.append(self._assistant_end)
-            previous_ids.extend(self._encode("\n"))
 
         out = TokenStream(self._tokenizer, previous_ids)
+        # The model stops before the newline that ends its turn in the template.
+        out.text("\n")
 
+        tags = {"user": "user", "system": "system", "tool": "tool_response"}
         for i, msg in enumerate(new_messages):
-            role = msg.get("role")
-            content = self._visible_text(msg.get("content"))
-            if role == "user":
-                segs: list[tuple[str, bool]] = [("<user>\n", False)]
-                if content:
-                    segs.append((content, True))
-                segs.append(("\n</user>\n", False))
-                out.segments(segs, i)
-            elif role == "system":
-                segs = [("<system>\n", False)]
-                if content:
-                    segs.append((content, True))
-                segs.append(("\n</system>\n", False))
-                out.segments(segs, i)
-            elif role == "tool":
-                segs = [("<tool_response>\n", False)]
-                if content:
-                    segs.append((content, True))
-                segs.append(("\n</tool_response>\n", False))
-                out.segments(segs, i)
-            else:
+            tag = tags.get(msg.get("role") or "")
+            if tag is None:
                 return None
+            content = self._visible_text(msg.get("content"))
+            segs: list[tuple[str, bool]] = [(f"<{tag}>\n", False)]
+            if content:
+                segs.append((content, True))
+            segs.append((f"\n</{tag}>\n", False))
+            out.segments(segs, i)
 
         for token_id in self._generation_prompt_ids():
             out.special(token_id)

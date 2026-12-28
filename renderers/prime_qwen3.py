@@ -230,15 +230,6 @@ class PrimeQwen3Renderer(TokenRenderer):
         self._tool_response = self._token_id("<tool_response>")
         self._tool_response_end = self._token_id("</tool_response>")
 
-    @staticmethod
-    def _content(message: Message) -> str:
-        content = message.get("content")
-        if content is None:
-            return ""
-        if not isinstance(content, str):
-            raise TypeError("PrimeQwen3Renderer only supports string message content.")
-        return content
-
     def _render_messages(
         self,
         messages: list[Message],
@@ -260,7 +251,7 @@ class PrimeQwen3Renderer(TokenRenderer):
             )
             system_segments: list[tuple[str, bool]] = [("system\n", False)]
             if first_is_system:
-                system_segments.append((self._content(messages[0]), True))
+                system_segments.append((messages[0]["content"], True))
             else:
                 system_segments.append((self._default_tool_system, False))
 
@@ -344,7 +335,7 @@ class PrimeQwen3Renderer(TokenRenderer):
             content=False,
         )
         builder.emit_segments(
-            [(role + "\n", False), (self._content(message), True)],
+            [(role + "\n", False), (message["content"], True)],
             message_index,
             sampled=False,
         )
@@ -367,7 +358,7 @@ class PrimeQwen3Renderer(TokenRenderer):
         message_index: int,
         builder: _TokenBuilder,
     ) -> None:
-        content = self._content(message)
+        content = message["content"]
         builder.emit_special(
             self._im_start,
             message_index,
@@ -435,8 +426,7 @@ class PrimeQwen3Renderer(TokenRenderer):
         message_index: int,
         builder: _TokenBuilder,
     ) -> None:
-        content = message.get("content")
-        trimmed_content = content.strip() if isinstance(content, str) else ""
+        trimmed_content = message["content"].strip()
         opener_segments = [("assistant\n", False)]
         if trimmed_content:
             opener_segments.append((trimmed_content + "\n\n", True))
@@ -547,7 +537,7 @@ class PrimeQwen3Renderer(TokenRenderer):
             content=False,
         )
         builder.emit_segments(
-            [("\n", False), (self._content(message), True), ("\n", False)],
+            [("\n", False), (message["content"], True), ("\n", False)],
             message_index,
             sampled=False,
         )

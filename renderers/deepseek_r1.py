@@ -29,6 +29,7 @@ class DeepSeekR1Renderer(DeepSeekV3Renderer):
 
     _config_cls: type = DeepSeekR1RendererConfig
     _implied_thinking_retention = "template"
+    writes_thinking_as_text = True
     _GEN_THINK_PREFILL: str = "<think>\n"
     _OUTPUT_SEPARATOR = ""
 
@@ -38,22 +39,10 @@ class DeepSeekR1Renderer(DeepSeekV3Renderer):
     def _prepare_assistant_content(self, msg: Message, *, after_tool: bool) -> str:
         """Assistant content without the reasoning that the template drops.
 
-        Structured ``thinking``/``text`` parts are reconstructed inline first
-        so the same ``</think>`` split applies. The separate
-        ``reasoning_content`` field is ignored — the R1 chat template never
-        reads it, and history reasoning is dropped regardless.
+        The separate ``reasoning_content`` field is ignored — the R1 chat
+        template never reads it, and history reasoning is dropped regardless.
         """
-        content = msg.get("content") or ""
-        if isinstance(content, list):
-            parts: list[str] = []
-            for p in content:
-                if not isinstance(p, dict):
-                    continue
-                if p.get("type") == "thinking":
-                    parts.append(f"<think>{p.get('thinking', '')}</think>")
-                elif p.get("type") == "text":
-                    parts.append(p.get("text", ""))
-            content = "".join(parts)
+        content = msg["content"]
         if self._keeps_reasoning(msg, after_tool=after_tool):
             return content
         return content.split("</think>")[-1]

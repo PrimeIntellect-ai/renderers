@@ -15,8 +15,10 @@ from renderers.base import (
     attribute_message_segments,
     attribute_text_segments,
     extract_message_tool_names,
+    message_reasoning,
     reject_assistant_in_extension,
 )
+from renderers.media import media_kind
 
 
 class _Tokens:
@@ -212,29 +214,13 @@ class BufferedTokenStream(_Tokens):
         self.is_content.append(is_content)
 
 
-def as_vllm_does(message: Message, content_format: str) -> Message:
-    """The message as vLLM passes it to a chat template.
-
-    Null content is empty. Several text parts are joined with newlines in a tool
-    result, and in every message if the template doesn't know parts (``"string"``).
-    In that case vLLM drops empty parts first.
-    """
-    content = message.get("content")
-    changed = message.copy()
-    if content is None:
-        changed["content"] = ""
-    elif (
-        isinstance(content, list)
-        and (content_format == "string" or message.get("role") == "tool")
-        and all(
-            isinstance(part, Mapping) and part.get("type") == "text" for part in content
-        )
-    ):
-        texts = [part.get("text") or "" for part in content]
-        if content_format == "string":
-            texts = [text for text in texts if text]
-        changed["content"] = "\n".join(texts)
-    return changed
+# The parts that vLLM reads as text, and the key of their text.
+_TEXT_KEYS = {
+    "text": "text",
+    "input_text": "text",
+    "output_text": "text",
+    "refusal": "refusal",
+}
 
 
 def _with_tool_names(
@@ -272,6 +258,15 @@ class TokenRenderer:
     # and its own encoder reads the messages as they are.
     content_format: Literal["string", "openai"] | None = "openai"
 
+    # The media that messages can have (``"image"``, ``"video"`` and ``"audio"``), and
+    # whose messages.
+    media_kinds: tuple[str, ...] = ()
+    media_roles: tuple[str, ...] = ("user", "tool")
+
+    # Whether a ``thinking`` part goes into the text, in think tags, because the
+    # template doesn't read ``reasoning_content``.
+    writes_thinking_as_text = False
+
     # Whether the bridge needs the ids of the previous calls, because the template
     # sorts the results like the calls, or because it writes the name of the tool.
     supports_previous_tool_call_ids = False
@@ -299,9 +294,77 @@ class TokenRenderer:
         )
 
     def _as_vllm_does(self, messages: list[Message]) -> list[Message]:
-        if (content_format := self.content_format) is None:
+        """The messages as vLLM passes them to a chat template.
+
+        Null content is empty. Several text parts are joined with newlines in a tool
+        result, and in every message if the template doesn't know parts
+        (``"string"``). In that case vLLM drops empty parts first.
+
+        So content is a string, or a list of ``{"type": "text", "text": ...}`` and
+        media that the model can read. Everything else is an error.
+        """
+        if self.content_format is None:
             return messages
-        return [as_vllm_does(message, content_format) for message in messages]
+        changed = []
+        for message in messages:
+            content = message.get("content")
+            message = message.copy()
+            if content is None:
+                message["content"] = ""
+            elif isinstance(content, list):
+                self._set_parts(message, content)
+            elif not isinstance(content, str) and message.get("role") != "tool":
+                raise ValueError(f"Unexpected content: {content!r}")
+            changed.append(message)
+        return changed
+
+    def _set_parts(self, message: Message, content: list[Any]) -> None:
+        role = message.get("role")
+        parts, thinking = self._read_parts(role, content)
+        if thinking and message_reasoning(message) is None:
+            message["reasoning_content"] = thinking
+        texts = [part["text"] for part in parts if part.get("type") == "text"]
+        if self.content_format == "string":
+            texts = [text for text in texts if text]
+        elif role != "tool" or len(texts) < len(parts):
+            message["content"] = parts
+            return
+        message["content"] = "\n".join(texts)
+
+    def _read_parts(
+        self, role: str | None, content: list[Any]
+    ) -> tuple[list[Any], str]:
+        """The text parts and media of a message, and its reasoning."""
+        parts: list[Any] = []
+        thinking = ""
+        before = ""  # think tags that go before the next text
+        for part in content:
+            if isinstance(part, str):
+                part = {"type": "text", "text": part}
+            if not isinstance(part, Mapping):
+                raise ValueError(f"Unexpected content part: {part!r}")
+            kind = part.get("type") or "text"
+            if (media := media_kind(part)) is not None:
+                if media not in self.media_kinds or role not in self.media_roles:
+                    raise NotImplementedError(
+                        f"{type(self).__name__} does not support {media} parts"
+                        f" in {role} messages"
+                    )
+                parts.append(part)
+            elif kind == "thinking" and role == "assistant":
+                if self.writes_thinking_as_text:
+                    before += f"<think>{part.get('thinking') or ''}</think>"
+                else:
+                    thinking += part.get("thinking") or ""
+            elif (key := _TEXT_KEYS.get(kind)) in part:
+                if part[key] is not None:
+                    parts.append({"type": "text", "text": before + part[key]})
+                    before = ""
+            else:
+                raise ValueError(f"Unexpected content part: {part!r}")
+        if before:
+            parts.append({"type": "text", "text": before})
+        return parts, thinking
 
     def _render_messages(
         self,

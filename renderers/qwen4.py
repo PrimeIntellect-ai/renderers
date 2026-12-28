@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any
 
 from renderers.base import (
@@ -42,7 +41,7 @@ from renderers.base import (
 )
 from renderers.configs import Qwen4RendererConfig
 from renderers.parsing import parse_qwen4
-from renderers.media import IMAGE_TYPES
+from renderers.media import media_kind
 from renderers.reasoning import prompt_ends_in_reasoning, scan_reasoning
 from renderers.stream import TokenRenderer, TokenStream
 
@@ -73,14 +72,6 @@ _TOOLS_PROSE_2 = (
     "</tools>\n\nIf you choose to call a function, use exactly this format:\n"
 )
 _TOOLS_EXAMPLE_BODY = "<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n"
-
-
-@dataclass
-class _ContentItem:
-    kind: str  # "text" | "image" | "video" | "audio"
-    text: str = ""
-    part: dict[str, Any] | None = None
-    allow_special: bool = False
 
 
 def _as_text(value: Any) -> str:
@@ -206,56 +197,21 @@ def _reasoning_to_text(reasoning: Any) -> str:
     return _as_text(reasoning)
 
 
-def _extract_content_items(content: Any) -> list[_ContentItem]:
-    if content is None:
-        return []
-    if isinstance(content, str):
-        return [_ContentItem("text", text=content)] if content else []
+def _parts(content: Any) -> list[dict[str, Any]]:
     if isinstance(content, list):
-        items: list[_ContentItem] = []
-        for part in content:
-            if isinstance(part, str):
-                if part:
-                    items.append(_ContentItem("text", text=part))
-                continue
-            if not isinstance(part, Mapping):
-                raise ValueError(f"unsupported content part: {part!r}")
-            ptype = part.get("type")
-            if ptype == "text":
-                text = part.get("text", "")
-                if text:
-                    items.append(_ContentItem("text", text=text))
-            elif ptype in IMAGE_TYPES:
-                items.append(_ContentItem("image", part=dict(part), allow_special=True))
-            elif ptype in ("video", "video_url"):
-                items.append(_ContentItem("video", part=dict(part), allow_special=True))
-            elif ptype in ("audio", "audio_url"):
-                items.append(_ContentItem("audio", part=dict(part), allow_special=True))
-            else:
-                raise ValueError(f"unsupported content part type: {ptype!r}")
-        return items
-    text = _as_text(content)
-    return [_ContentItem("text", text=text)] if text else []
+        return [dict(part) for part in content]
+    return [{"type": "text", "text": _as_text(content)}]
 
 
-def _trim_assistant_content_items(items: list[_ContentItem]) -> None:
-    """Trim outer whitespace on leading/trailing text items, stopping at media."""
-    for item in items:
-        if item.allow_special:
-            break
-        if not item.text:
-            continue
-        item.text = item.text.lstrip()
-        if item.text:
-            break
-    for item in reversed(items):
-        if item.allow_special:
-            break
-        if not item.text:
-            continue
-        item.text = item.text.rstrip()
-        if item.text:
-            break
+def _strip(parts: list[dict[str, Any]]) -> None:
+    """Strip the text before the first and after the last media."""
+    for strip, order in ((str.lstrip, parts), (str.rstrip, parts[::-1])):
+        for part in order:
+            if media_kind(part):
+                break
+            part["text"] = strip(part["text"])
+            if part["text"]:
+                break
 
 
 def _is_user_query(msg: Message) -> bool:
@@ -332,6 +288,9 @@ class Qwen4Renderer(TokenRenderer):
         self._audio_end = self._token_id(_AUDIO_END)
         self._audio_pad = self._token_id(_AUDIO_PAD)
 
+    media_kinds = ("image", "video", "audio")
+    media_roles = ("system", "user", "assistant", "tool")
+
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
         """Token-id to modality marker (1 = image, 2 = video)."""
@@ -371,33 +330,27 @@ class Qwen4Renderer(TokenRenderer):
     def _emit_content_items(
         self,
         out: _Qwen4Stream,
-        items: list[_ContentItem],
+        items: list[dict[str, Any]],
         msg_idx: int,
         *,
         is_sampled: bool = False,
     ) -> None:
         for item in items:
-            if item.kind == "text":
-                out.text(item.text, msg_idx, is_sampled=is_sampled, is_content=True)
-                continue
-            assert item.part is not None
-            if item.kind == "image":
+            kind = media_kind(item)
+            if kind is None:
+                out.text(item["text"], msg_idx, is_sampled=is_sampled, is_content=True)
+            elif kind == "image":
                 # The model never samples media, in any role.
-                self._emit_image(
-                    out,
-                    item.part,
-                    msg_idx,
-                    is_content=not is_sampled,
-                )
-            elif item.kind == "video":
+                self._emit_image(out, item, msg_idx, is_content=not is_sampled)
+            elif kind == "video":
                 out.special(self._vision_start, msg_idx)
                 out.special(self._video_pad, msg_idx)
-                out.add_media("video", item.part)
+                out.add_media("video", item)
                 out.special(self._vision_end, msg_idx)
-            elif item.kind == "audio":
+            else:
                 out.special(self._audio_start, msg_idx)
                 out.special(self._audio_pad, msg_idx)
-                out.add_media("audio", item.part)
+                out.add_media("audio", item)
                 out.special(self._audio_end, msg_idx)
 
     def _emit_generation_prompt(self, out: _Qwen4Stream) -> None:
@@ -451,7 +404,7 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}system\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    _extract_content_items(msg.get("content")),
+                    _parts(msg["content"]),
                     orig_idx,
                 )
                 out.control(f"{_IM_END}\n", orig_idx)
@@ -460,7 +413,7 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}user\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    _extract_content_items(msg.get("content")),
+                    _parts(msg["content"]),
                     orig_idx,
                 )
                 out.control(f"{_IM_END}\n", orig_idx)
@@ -469,15 +422,15 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}tool\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    _extract_content_items(msg.get("content")),
+                    _parts(msg["content"]),
                     orig_idx,
                 )
                 out.control(f"\n{_IM_END}\n", orig_idx)
 
             elif role == "assistant":
                 out.control(f"{_IM_START}assistant\n", orig_idx)
-                content_items = _extract_content_items(msg.get("content"))
-                _trim_assistant_content_items(content_items)
+                content_items = _parts(msg["content"])
+                _strip(content_items)
 
                 if not self.config.preserve_thinking and orig_idx < last_user:
                     reasoning_text = ""
@@ -650,7 +603,7 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}user\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    _extract_content_items(msg.get("content")),
+                    _parts(msg["content"]),
                     orig_idx,
                 )
                 out.control(f"{_IM_END}\n", orig_idx)
@@ -658,7 +611,7 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}system\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    _extract_content_items(msg.get("content")),
+                    _parts(msg["content"]),
                     orig_idx,
                 )
                 out.control(f"{_IM_END}\n", orig_idx)
@@ -666,7 +619,7 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}tool\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    _extract_content_items(msg.get("content")),
+                    _parts(msg["content"]),
                     orig_idx,
                 )
                 out.control(f"\n{_IM_END}\n", orig_idx)

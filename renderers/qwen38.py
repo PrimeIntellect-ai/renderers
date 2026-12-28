@@ -14,13 +14,10 @@ argument serialization, with three template changes:
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Any
 
 from renderers.base import Message, message_reasoning
 from renderers.configs import Qwen38RendererConfig
 from renderers.qwen36 import Qwen36Renderer
-from renderers.media import is_image_part, is_video_part
 
 
 _REASONING_INSTRUCTIONS = {
@@ -50,29 +47,6 @@ class Qwen38Renderer(Qwen36Renderer):
 
     def _omit_empty_system_message(self) -> bool:
         return True
-
-    @staticmethod
-    def _iter_content_parts(content: list[Any]) -> Iterable[Any]:
-        """Keep media and string-valued text in every rendering path."""
-        for item in content:
-            if isinstance(item, str):
-                yield item
-            elif isinstance(item, dict) and (
-                is_image_part(item)
-                or is_video_part(item)
-                or isinstance(item.get("text"), str)
-            ):
-                yield item
-
-    @staticmethod
-    def _is_user_query_message(msg: Message) -> bool:
-        if msg.get("role") != "user":
-            return False
-        content = Qwen38Renderer._render_content(msg.get("content")).strip()
-        return not (
-            content.startswith("<tool_response>")
-            and content.endswith("</tool_response>")
-        )
 
     @staticmethod
     def _last_query_index(messages: list[Message]) -> int:

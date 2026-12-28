@@ -35,7 +35,7 @@ from renderers.base import (
     name_and_arguments,
 )
 from renderers.configs import Qwen3VLRendererConfig
-from renderers.media import is_image_part, is_video_part
+from renderers.media import is_image_part, text_of
 from renderers.parsing import parse_qwen3
 from renderers.stream import BufferedTokenStream, TokenRenderer
 
@@ -100,6 +100,8 @@ class Qwen3VLRenderer(TokenRenderer):
         self._image_pad = self._token_id("<|image_pad|>")
         self._video_pad = self._token_id("<|video_pad|>")
 
+    media_kinds = ("image",)
+
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
         """Token-id → modality marker used to build ``mm_token_type_ids``.
@@ -110,36 +112,10 @@ class Qwen3VLRenderer(TokenRenderer):
         return {self._image_pad: 1, self._video_pad: 2}
 
     @staticmethod
-    def _render_text_content(content: Any) -> str:
-        """Flatten a content list to a single text string, dropping media parts.
-
-        Used for paths where we only care about text (e.g. system role,
-        assistant non-tool-call content).
-        """
-        if content is None:
-            return ""
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for item in content:
-                if isinstance(item, str):
-                    parts.append(item)
-                elif isinstance(item, dict):
-                    if is_image_part(item) or is_video_part(item):
-                        continue
-                    if "text" in item:
-                        parts.append(item["text"])
-                else:
-                    raise ValueError(f"Unexpected content item: {item}")
-            return "".join(parts)
-        raise TypeError(f"Unexpected content type: {type(content)}")
-
-    @staticmethod
     def _is_user_query_message(msg: Message) -> bool:
         if msg.get("role") != "user":
             return False
-        content = Qwen3VLRenderer._render_text_content(msg.get("content")).strip()
+        content = text_of(msg["content"]).strip()
         return not (
             content.startswith("<tool_response>")
             and content.endswith("</tool_response>")
@@ -174,7 +150,7 @@ class Qwen3VLRenderer(TokenRenderer):
             # JSON as message body.
             em.text("system\n")
             if first_is_system:
-                sys_content = self._render_text_content(messages[0].get("content"))
+                sys_content = text_of(messages[0]["content"])
                 if sys_content:
                     em.text(sys_content, is_sampled=False, is_content=True)
                 em.text("\n\n")
@@ -188,7 +164,7 @@ class Qwen3VLRenderer(TokenRenderer):
             em.set_msg_idx(0)
             em.special(self._im_start)
             em.text("system\n")
-            sys_content = self._render_text_content(messages[0].get("content"))
+            sys_content = text_of(messages[0]["content"])
             if sys_content:
                 em.text(sys_content, is_sampled=False, is_content=True)
             em.special(self._im_end)
@@ -206,7 +182,7 @@ class Qwen3VLRenderer(TokenRenderer):
             if role == "user":
                 em.special(self._im_start)
                 em.text("user\n")
-                render_media_content(msg.get("content"))
+                render_media_content(msg["content"])
                 em.special(self._im_end)
                 em.text("\n")
 
@@ -305,7 +281,7 @@ class Qwen3VLRenderer(TokenRenderer):
             if role == "user":
                 em.special(self._im_start)
                 em.text("user\n")
-                render_media_content(msg.get("content"))
+                render_media_content(msg["content"])
                 em.special(self._im_end)
                 em.text("\n")
             elif role == "system":
@@ -345,25 +321,15 @@ class Qwen3VLRenderer(TokenRenderer):
     ) -> None:
         """Emit the content of a user, system or tool message, with its images."""
         if not isinstance(content, list):
-            if not isinstance(content, str):
-                content = self._render_text_content(content)
-            em.text(content, is_content=True)
-            return
-        for item in content:
-            if isinstance(item, str):
-                em.text(item, is_content=True)
-            elif isinstance(item, dict):
-                if is_image_part(item):
-                    self._emit_image(em, numbers, item)
-                elif is_video_part(item):
-                    raise NotImplementedError(
-                        "Video parts are not yet supported by Qwen3VLRenderer."
-                    )
-                elif "text" in item:
-                    em.text(item["text"], is_content=True)
+            content = [{"type": "text", "text": text_of(content)}]
+        for part in content:
+            if is_image_part(part):
+                self._emit_image(em, numbers, part)
+            else:
+                em.text(part["text"], is_content=True)
 
     def _render_assistant(self, msg: Message, em: BufferedTokenStream) -> None:
-        content = self._render_text_content(msg.get("content"))
+        content = text_of(msg["content"])
         original_content = msg.get("content")
         tool_calls = msg.get("tool_calls") or []
 

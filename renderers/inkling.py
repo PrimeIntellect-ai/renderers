@@ -68,6 +68,9 @@ class InklingRenderer(InklingMessageRenderer):
         # eos: the model closes its turn with <|content_model_end_sampling|>.
         self._endoftext = self._try_token_id("<|endoftext|>")
 
+    media_kinds = ("image", "audio")
+    media_roles = ("system", "user", "assistant", "tool")
+
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
         """The tokens of an image. Only the first one is in the prompt. vLLM
@@ -138,10 +141,11 @@ class InklingRenderer(InklingMessageRenderer):
             raise NotImplementedError(f"InklingRenderer does not support {kind} parts.")
         image = kind == "image"
         marker = self._content_image if image else self._content_audio_input
-        out.special(marker, index, is_sampled=sampled, is_content=True)
+        # The model never samples media, in any role.
+        out.special(marker, index, is_content=not sampled)
         out.add_media(kind, part)
         if not image:
-            out.special(self._audio_end, index, is_sampled=sampled, is_content=sampled)
+            out.special(self._audio_end, index)
 
     def _bridge(
         self,

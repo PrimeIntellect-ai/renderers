@@ -23,7 +23,7 @@ from renderers.base import (
 )
 from renderers.client import generate
 from renderers.configs import _config_class_for
-from renderers.media import is_image_part, is_video_part
+from renderers.media import media_kind
 from tests.model_assets import load_test_tokenizer
 from tests.models import MODELS
 
@@ -154,8 +154,11 @@ def _assert_matches_template(model, renderer, messages, **template_kwargs):
     assert parts in (_parts(messages), _parts(messages[1:]))
     offsets = [m.offset for m in rendered.media]
     assert offsets == sorted(set(offsets))
-    assert all(rendered.is_content[i] for i in offsets)
-    assert not any(rendered.sampled_mask[i] for i in offsets)
+    for offset in offsets:
+        # The model never writes media. In an answer, only what it wrote is content.
+        role = messages[rendered.message_indices[offset]]["role"]
+        assert rendered.is_content[offset] == (role != "assistant")
+        assert not rendered.sampled_mask[offset]
     for i, message in enumerate(messages):
         if template_kwargs or message["role"] == "assistant":
             continue  # the number of an image can share a token with the text
@@ -342,16 +345,21 @@ def test_is_multimodal(model):
     assert is_multimodal(_renderer(model))
 
 
+@pytest.mark.parametrize("role", ["system", "assistant"])
 @pytest.mark.parametrize("model", IMAGE_MODELS)
-def test_images_in_a_system_message(model):
+def test_images_in_other_messages(model, role):
+    """The template reads them, or we refuse them: Qwen3-VL's would drop them."""
     renderer, image = _renderer(model), _image(model)
-    system = {"role": "system", "content": [_text("Reference: "), image]}
-    messages = [system, _user(_image(model, "b"), _text("Same?"))]
-    if "gemma" in model:
-        with pytest.raises(ValueError, match="text parts only"):
-            renderer.render(messages)
+    message = {"role": role, "content": [_text("Reference: "), image]}
+    question = _user(_image(model, "b"), _text("Same?"))
+    messages = [message, question] if role == "system" else [question, message]
+    if role in renderer.media_roles:
+        if role == "assistant" and "31B" in model:
+            pytest.skip("We keep the empty thought of the prompt")
+        _assert_matches_template(model, renderer, messages)
         return
-    _assert_matches_template(model, renderer, messages)
+    with pytest.raises(NotImplementedError, match=f"image parts in {role} messages"):
+        renderer.render(messages)
 
 
 @pytest.mark.parametrize("model", IMAGE_MODELS)
@@ -399,13 +407,12 @@ def test_other_media_are_refused(model, prebuilt):
 
 def test_the_type_of_a_part_decides():
     """``Dataset.from_list`` adds the keys of the other parts, set to ``None``."""
-    assert is_image_part({"type": "image", "image": "a.png"})
-    assert is_image_part({"type": "image_url", "image_url": {"url": "a.png"}})
-    assert is_image_part({"image": "a.png"})
-    assert is_video_part({"type": "video_url", "video_url": {"url": "a.mp4"}})
+    assert media_kind({"type": "image", "image": "a.png"}) == "image"
+    assert media_kind({"type": "image_url", "image_url": {"url": "a"}}) == "image"
+    assert media_kind({"image": "a.png"}) == "image"
+    assert media_kind({"type": "video_url", "video_url": {"url": "a"}}) == "video"
     for part in (
         {"type": "text", "text": "hi", "image_url": None, "video_url": None},
         {"image": None, "image_url": None, "video_url": None},
     ):
-        assert not is_image_part(part)
-        assert not is_video_part(part)
+        assert media_kind(part) is None

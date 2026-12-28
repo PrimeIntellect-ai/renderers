@@ -60,15 +60,6 @@ def test_content_with_images_is_trimmed_as_a_whole(add_vision_id):
     assert rendered.token_ids == tokenizer.encode(expected, add_special_tokens=False)
 
 
-@pytest.mark.parametrize("role", ["system", "assistant"])
-def test_images_outside_user_and_tool_messages_are_rejected(role):
-    renderer = create_renderer(load_test_tokenizer(MODEL))
-    message = {"role": role, "content": [{"type": "image", "image": "x.png"}]}
-    messages = [message, {"role": "user", "content": "q"}]
-    with pytest.raises(ValueError, match=f"not supported in {role} messages"):
-        renderer.render_ids(messages if role == "system" else messages[::-1])
-
-
 def test_bridge_refuses_what_render_refuses():
     tokenizer = load_test_tokenizer(MODEL)
     renderer = create_renderer(tokenizer)

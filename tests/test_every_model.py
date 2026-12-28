@@ -245,3 +245,59 @@ def test_results_without_names_need_the_ids_of_the_calls(
     # Some formats keep an empty name, and others look for the right one.
     results = [{**message, "name": ""} for message in messages[2:]]
     assert bridge(["a1", "b2"], results) is None
+
+
+@pytest.mark.parametrize("role", ["system", "user", "assistant", "tool"])
+def test_text_parts_of_every_kind(model, renderer, role):
+    """vLLM reads all of these as text, and drops a text part without a text."""
+    if renderer.content_format is None:
+        pytest.skip("Reads the messages itself")
+
+    def render(content):
+        message = {"role": role, "content": content}
+        if role == "tool":
+            message["tool_call_id"] = "0"
+        call = {"id": "0", "function": {"name": "f", "arguments": {}}}
+        answer = {"role": "assistant", "content": "", "tool_calls": [call]}
+        before = {"system": [], "user": [], "assistant": [user("Q")]}
+        before = before.get(role, [user("Q"), answer])
+        after = [user("Q")] if role == "system" else []
+        return renderer.render([*before, message, *after])
+
+    kinds = [
+        "a",
+        {"text": "b"},
+        {"type": "text", "text": "c", "image_url": None},
+        {"type": "text", "text": None},
+        {"type": "input_text", "text": "d"},
+        {"type": "output_text", "text": "e"},
+        {"type": "refusal", "refusal": "f"},
+    ]
+    assert render(kinds) == render([{"type": "text", "text": t} for t in "abcdef"])
+    for part in (None, 1, {"type": "unknown", "text": "a"}, {"type": "text"}, {}):
+        with pytest.raises(ValueError, match="Unexpected content part"):
+            render([part])
+    if not renderer.media_kinds:
+        with pytest.raises(NotImplementedError, match="does not support image parts"):
+            render([{"type": "image", "image": "a.png"}])
+
+
+def test_a_thinking_part_is_reasoning(renderer):
+    if renderer.content_format is None:
+        pytest.skip("Reads the messages itself")
+    text = {"type": "text", "text": "Answer"}
+    thinking = {"type": "thinking", "thinking": "Hm."}
+    message = {"role": "assistant", "content": [thinking, text]}
+    expected = {"role": "assistant", "content": [text], "reasoning_content": "Hm."}
+    if renderer.writes_thinking_as_text:
+        message["content"] += [{"type": "thinking"}, text, thinking]
+        texts = (
+            "<think>Hm.</think>Answer",
+            "<think></think>Answer",
+            "<think>Hm.</think>",
+        )
+        expected["content"] = [{"type": "text", "text": text} for text in texts]
+    question = user("Question?")
+    assert renderer.render([question, message]) == renderer.render([question, expected])
+    with pytest.raises(ValueError, match="Unexpected content part"):
+        renderer.render([{"role": "user", "content": [thinking]}])

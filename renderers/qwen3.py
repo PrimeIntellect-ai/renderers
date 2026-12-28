@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from renderers.media import text_of
 from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
@@ -114,31 +115,10 @@ class Qwen3Renderer(TokenRenderer):
         self._think_end = self._token_id("</think>")
 
     @staticmethod
-    def _content_text(content) -> str:
-        """Return the text parts of a message in a renderer-safe form.
-
-        Qwen3's native template is text-only, but text-only messages can also
-        use OpenAI-style content lists: ``[{"type": "text", "text": ...}]``.
-        Treat both representations identically instead of silently dropping
-        the message body.
-        """
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for item in content:
-                if isinstance(item, str):
-                    parts.append(item)
-                elif isinstance(item, dict) and isinstance(item.get("text"), str):
-                    parts.append(item["text"])
-            return "".join(parts)
-        return ""
-
-    @staticmethod
     def _is_user_query_message(msg: Message) -> bool:
         if msg.get("role") != "user":
             return False
-        content = Qwen3Renderer._content_text(msg.get("content"))
+        content = text_of(msg["content"])
         return not (
             content.startswith("<tool_response>")
             and content.endswith("</tool_response>")
@@ -173,7 +153,7 @@ class Qwen3Renderer(TokenRenderer):
             # JSON as message body.
             segments: list[tuple[str, bool]] = [("system\n", False)]
             if first_is_system:
-                sys_content = self._content_text(messages[0].get("content"))
+                sys_content = messages[0]["content"]
                 if sys_content:
                     segments.append((sys_content, True))
                 segments.append(("\n\n", False))
@@ -186,7 +166,7 @@ class Qwen3Renderer(TokenRenderer):
             out.text("\n", sys_idx)
         elif first_is_system:
             out.special(self._im_start, 0)
-            sys_content = self._content_text(messages[0].get("content"))
+            sys_content = messages[0]["content"]
             sys_segments: list[tuple[str, bool]] = [("system\n", False)]
             if sys_content:
                 sys_segments.append((sys_content, True))
@@ -201,7 +181,7 @@ class Qwen3Renderer(TokenRenderer):
         num_messages = len(messages)
         for i, msg in enumerate(messages):
             role = msg["role"]
-            content = self._content_text(msg.get("content"))
+            content = text_of(msg["content"])
 
             if role == "system":
                 if i == 0:
@@ -321,7 +301,7 @@ class Qwen3Renderer(TokenRenderer):
 
         for i, msg in enumerate(new_messages):
             role = msg.get("role")
-            content = self._content_text(msg.get("content"))
+            content = text_of(msg["content"])
             if role == "user":
                 out.special(self._im_start, i)
                 user_segments: list[tuple[str, bool]] = [("user\n", False)]

@@ -140,56 +140,10 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _text_content(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if not isinstance(value, list):
-        return str(value)
-
-    parts: list[str] = []
-    for part in value:
-        if not isinstance(part, Mapping):
-            continue
-        part_type = part.get("type")
-        if part_type == "text":
-            parts.append(str(part.get("text", "")))
-        elif part_type == "thinking":
-            # Structured thinking belongs in ``reasoning_content``.  Ignore it
-            # in visible content rather than leaking it into the answer.
-            continue
-        else:
-            parts.append(f"[Unsupported {part_type}]")
-    return "\n\n".join(parts)
-
-
-def _tool_result_content(value: Any) -> str:
-    if not isinstance(value, list):
-        return "" if value is None else str(value)
-    parts: list[str] = []
-    for part in value:
-        if isinstance(part, Mapping) and part.get("type") == "text":
-            parts.append(str(part.get("text", "")))
-        elif isinstance(part, Mapping):
-            parts.append(f"[Unsupported {part.get('type')}]")
-        else:
-            parts.append(f"[Unsupported {type(part).__name__}]")
-    return "\n\n".join(parts)
-
-
-def _reasoning_content(message: Mapping[str, Any]) -> str:
-    reasoning = message_reasoning(message)
-    if reasoning is not None:
-        return str(reasoning)
-    content = message.get("content")
+def _text_content(content: Any) -> str:
     if isinstance(content, list):
-        return "".join(
-            str(part.get("thinking", ""))
-            for part in content
-            if isinstance(part, Mapping) and part.get("type") == "thinking"
-        )
-    return ""
+        return "\n\n".join(part["text"] for part in content)
+    return str(content)
 
 
 def _tool_function(tool: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -216,7 +170,7 @@ def _prepare_messages(messages: list[Message]) -> list[_LogicalMessage]:
         if role == "tool":
             block = _ContentBlock(
                 kind="tool_result",
-                content=_tool_result_content(message.get("content")),
+                content=_text_content(message["content"]),
                 message_index=index,
                 tool_call_id=str(message.get("tool_call_id") or ""),
             )
@@ -235,7 +189,7 @@ def _prepare_messages(messages: list[Message]) -> list[_LogicalMessage]:
         if role == "user":
             block = _ContentBlock(
                 kind="text",
-                content=_text_content(message.get("content")),
+                content=_text_content(message["content"]),
                 message_index=index,
             )
             if merged and merged[-1].role == "user" and merged[-1].task is None:
@@ -256,13 +210,13 @@ def _prepare_messages(messages: list[Message]) -> list[_LogicalMessage]:
         logical = _LogicalMessage(
             role=role,
             message_index=index,
-            content=_text_content(message.get("content")),
+            content=_text_content(message["content"]),
             task=message.get("task"),
             wo_eos=bool(message.get("wo_eos", False)),
             response_format=message.get("response_format"),
         )
         if role == "assistant":
-            logical.reasoning_content = _reasoning_content(message)
+            logical.reasoning_content = str(message_reasoning(message) or "")
             logical.tool_calls = list(message.get("tool_calls") or [])
         merged.append(logical)
 

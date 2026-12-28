@@ -132,6 +132,44 @@ def test_thinking_mode_drops_only_historical_reasoning_without_tools():
     )
 
 
+@pytest.mark.parametrize("thinking", [False, True])
+def test_the_answer_to_a_system_message_opens_like_any_other(thinking):
+    """As in vLLM. The encoder of the checkpoint writes no opening at all."""
+    renderer = _renderer(enable_thinking=thinking)
+    think = "<think>" if thinking else "</think>"
+    system = {"role": "system", "content": "Be concise."}
+    messages = [{"role": "user", "content": "Hi"}, system]
+    prompt = _decode(renderer, messages, add_generation_prompt=True)
+    assert prompt == f"{BOS}{USER}HiBe concise.{ASSISTANT}{think}"
+    assert _decode(renderer, messages) == f"{BOS}{USER}HiBe concise."
+
+    answer = {"role": "assistant", "reasoning_content": "", "content": "Hello"}
+    assert _decode(renderer, [*messages, answer]) == (
+        prompt + ("</think>" if thinking else "") + f"Hello{EOS}"
+    )
+    completion = _tokenizer().encode("</think>Hello", add_special_tokens=False)
+    prompt_ids = renderer.render_ids(messages, add_generation_prompt=True)
+    bridged = renderer.bridge_to_next_turn(
+        prompt_ids, completion + renderer.get_stop_token_ids()[:1], [system]
+    )
+    assert bridged is not None
+    text = _tokenizer().decode(bridged.token_ids)
+    assert text.endswith(f"{EOS}Be concise.{ASSISTANT}{think}")
+
+
+def test_tools_go_to_the_first_system_message():
+    """As in vLLM, also if there is a developer message."""
+    messages = [
+        {"role": "developer", "content": "Search."},
+        {"role": "system", "content": "Be concise."},
+        {"role": "user", "content": "Hi"},
+    ]
+    text = _decode(_renderer(), messages, tools=TOOLS)
+    assert text.startswith(f"{BOS}{USER}Search.Be concise.\n\n## Tools")
+    text = _decode(_renderer(), [messages[0], messages[2]], tools=TOOLS)
+    assert text.startswith(f"{BOS}\n\n## Tools")
+
+
 def test_tools_preserve_reasoning_and_use_dsml_wire_format():
     messages = [
         {"role": "system", "content": "Be helpful."},

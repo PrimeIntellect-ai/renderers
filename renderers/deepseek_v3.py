@@ -32,6 +32,7 @@ from renderers.base import (
     Tokenizer,
     resolve_thinking_retention,
     should_rerender_for_thinking_retention,
+    system_messages_first,
     trim_to_turn_close,
 )
 from renderers.configs import DeepSeekV3RendererConfig
@@ -134,10 +135,8 @@ class DeepSeekV3Renderer(TokenRenderer):
         return str(content or "")
 
     def render_order(self, messages: list[Message]) -> list[int]:
-        """System messages come first; the rest keep their order."""
-        return sorted(
-            range(len(messages)), key=lambda i: messages[i].get("role") != "system"
-        )
+        """See :func:`renderers.render_order`."""
+        return system_messages_first(messages)
 
     def _emit_generation_prompt(self, out: TokenStream, last_role: str | None) -> None:
         # Tool output flows directly into the answer. R1's <think> prefill

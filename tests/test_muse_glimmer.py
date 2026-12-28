@@ -231,7 +231,11 @@ def test_create_renderer_resolves_muse_glimmer():
     ],
 )
 def test_image_render_matches_template(messages):
-    assert _render(messages, tools=TOOLS).token_ids == _reference(messages, tools=TOOLS)
+    rendered = _render(messages, tools=TOOLS)
+    assert rendered.token_ids == _reference(messages, tools=TOOLS)
+    patch = _token("<|patch|>")
+    offsets = [i for i, token in enumerate(rendered.token_ids) if token == patch]
+    assert [m.offset for m in rendered.media] == offsets
 
 
 def test_one_placeholder_per_image_and_attribution():

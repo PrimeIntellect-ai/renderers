@@ -87,6 +87,8 @@ class DeepSeekV41Renderer(DeepSeekV4Renderer):
             "the higher the value, the more thorough the reasoning)\n\n"
         )
 
+    _answers_system_messages = False
+
     def _is_turn_start(self, message: _LogicalMessage) -> bool:
         if message.role == "user":
             return any(block.kind != "tool_result" for block in message.blocks)

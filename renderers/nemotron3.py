@@ -27,6 +27,7 @@ from renderers.base import (
     RenderedTokens,
     Tokenizer,
     ToolSpec,
+    introduces_user_query,
     load_json,
     message_reasoning,
     resolve_thinking_retention,
@@ -475,11 +476,9 @@ class Nemotron3Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
     ) -> RenderedTokens | None:
-        # An active effort hint rides on the *last* user message. Appending a new
-        # turn can move which user is last, which would strand the hint on the
-        # frozen previous prompt — the append-only bridge can't rewrite it. Bail
-        # so the caller does a full, correct re-render.
-        if self._effort_hint:
+        # The effort hint is in the last user message. A new user message moves it,
+        # and the bridge can't change the previous prompt.
+        if self._effort_hint and introduces_user_query(new_messages):
             return None
 
         boundary = scan_reasoning(

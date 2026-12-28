@@ -31,8 +31,9 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from datetime import datetime
 from dataclasses import replace
+from datetime import datetime
+from itertools import zip_longest
 from typing import Any
 
 from renderers.base import (
@@ -410,24 +411,19 @@ class MuseGlimmerRenderer(TokenRenderer):
         content = msg.get("content")
         # The template normalises the rendered body, joining adjacent text
         # parts but retaining image markers between otherwise adjacent words.
-        parts: list[str | None] = [""]
-        if isinstance(content, list):
-            for item in content:
-                if isinstance(item, dict) and item.get("type") in IMAGE_TYPES:
-                    parts.extend([None, ""])
-                else:
-                    parts[-1] = (parts[-1] or "") + self._text_of([item])
-        else:
-            parts = [self._text_of(content)]
-        parts = [
-            self._normalise_effort(part) if part is not None else None for part in parts
-        ]
-        for part in parts:
-            if part is None:
-                stream.special(self._patch, i, sampled=False, content=True)
+        texts, images = [""], []
+        for item in content if isinstance(content, list) else [content]:
+            if isinstance(item, dict) and item.get("type") in IMAGE_TYPES:
+                images.append(item)
+                texts.append("")
             else:
-                stream.text(part, i, sampled=False, content=True)
-        system_text = "".join("<|patch|>" if part is None else part for part in parts)
+                texts[-1] += self._text_of([item])
+        texts = [self._normalise_effort(text) for text in texts]
+        for text, image in zip_longest(texts, images):
+            stream.text(text, i, sampled=False, content=True)
+            if image is not None:
+                self._emit_body(stream, [image], i, sampled=False)
+        system_text = "<|patch|>".join(texts)
         tail = ""
         if "reasoning strength" not in system_text.lower():
             tail = "\n\n" + self._reasoning_line()

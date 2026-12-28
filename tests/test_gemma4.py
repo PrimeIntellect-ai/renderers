@@ -498,3 +498,22 @@ def test_legacy_assistant_tool_responses_preserve_mask_contract():
 def teardown_module():
     """Release model resources when this module finishes, not at process exit."""
     _gemma4.cache_clear()
+
+
+@pytest.mark.parametrize("result", ["20 degrees", "", [{"type": "text", "text": "2"}]])
+def test_quotes_around_a_tool_result_are_not_content(result):
+    tokenizer, renderer = _gemma4()
+    call = {"id": "0", "function": {"name": "weather", "arguments": {}}}
+    messages = [
+        {"role": "user", "content": "Weather?"},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "0", "content": result},
+    ]
+    rendered = renderer.render(messages)
+    tokens = zip(rendered.token_ids, rendered.message_indices, rendered.is_content)
+    content = [
+        token for token, owner, is_content in tokens if owner == 2 and is_content
+    ]
+    text = result if isinstance(result, str) else "2"
+    assert tokenizer.decode(content) == text
+    assert f'{{value:<|"|>{text}<|"|>}}' in tokenizer.decode(rendered.token_ids)

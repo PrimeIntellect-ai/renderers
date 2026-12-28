@@ -10,19 +10,8 @@ from renderers import (
     build_trajectory_step,
     create_renderer,
 )
-from renderers.base import PlaceholderRange, _build_mm_token_type_ids
 from tests.model_assets import load_test_tokenizer
 from tests.reference_rendering import render_reference
-
-
-def test_build_mm_token_type_ids_marks_ranges():
-    """Image runs → 1, video runs → 2, everything else → 0; clips at length."""
-    placeholders = {
-        "image": [PlaceholderRange(offset=2, length=3)],  # tokens 2,3,4
-        "video": [PlaceholderRange(offset=7, length=2)],  # tokens 7,8
-    }
-    ids = _build_mm_token_type_ids(placeholders, length=10)
-    assert ids == [0, 0, 1, 1, 1, 0, 0, 2, 2, 0]
 
 
 # Chat templates that drop an assistant's text when the message has tool calls.
@@ -57,9 +46,7 @@ def test_build_training_sample_ids_match(model_name, tokenizer, renderer):
     )
     ids = sample.token_ids
     assert ids == _expected(tokenizer, msgs)
-    # text-only sample carries no multimodal payload
-    assert sample.multi_modal_data is None
-    assert sample.mm_token_type_ids is None
+    assert sample.media == []
 
 
 def test_build_training_sample_has_trainable_tokens(model_name, tokenizer, renderer):

@@ -197,12 +197,6 @@ class Qwen35RendererConfig(BaseRendererConfig):
     running across the entire conversation. Mirrors the chat template's
     ``add_vision_id`` toggle."""
 
-    image_cache_max: int = 256
-    """FIFO bound on the per-renderer image processor cache. Renderer-
-    internal — not a Jinja chat-template kwarg."""
-
-    _internal_fields = frozenset({"image_cache_max"})
-
 
 class Qwen36RendererConfig(BaseRendererConfig):
     """Qwen3.6 renderer config. Inherits Qwen3.5's template surface."""
@@ -222,11 +216,6 @@ class Qwen36RendererConfig(BaseRendererConfig):
     """When ``True``, keep historical ``<think>`` blocks even before the
     last real user query. Mirrors the Qwen3.6 chat template's native
     ``preserve_thinking`` kwarg."""
-
-    image_cache_max: int = 256
-    """See :class:`Qwen35RendererConfig.image_cache_max`."""
-
-    _internal_fields = frozenset({"image_cache_max"})
 
     @model_validator(mode="after")
     def _check_thinking_retention(self) -> Self:
@@ -268,11 +257,6 @@ class Qwen38RendererConfig(BaseRendererConfig):
 
     reasoning_effort: Literal["xhigh", "medium", "low"] = "xhigh"
     """Reasoning depth hint injected into the system prompt when enabled."""
-
-    image_cache_max: int = 256
-    """See :class:`Qwen35RendererConfig.image_cache_max`."""
-
-    _internal_fields = frozenset({"image_cache_max"})
 
     @model_validator(mode="after")
     def _check_thinking_retention(self) -> Self:
@@ -336,12 +320,6 @@ class Qwen4RendererConfig(BaseRendererConfig):
     """Keep historical ``<think>`` blocks before the last user turn. Mirrors
     Qwen4's default."""
 
-    image_cache_max: int = 256
-    """FIFO bound on the per-renderer image processor cache. Renderer-
-    internal — not a chat-template kwarg."""
-
-    _internal_fields = frozenset({"image_cache_max"})
-
     @property
     def effective_reasoning_effort(self) -> Literal["xhigh", "high", "low", "off"]:
         effort = _QWEN4_THINKING_MAPPING[(self.enable_thinking, self.reasoning_effort)]
@@ -376,11 +354,6 @@ class Qwen3VLRendererConfig(BaseRendererConfig):
     add_vision_id: bool = False
     """See :class:`Qwen35RendererConfig.add_vision_id`."""
 
-    image_cache_max: int = 256
-    """See :class:`Qwen35RendererConfig.image_cache_max`."""
-
-    _internal_fields = frozenset({"image_cache_max"})
-
 
 class Gemma4RendererConfig(BaseRendererConfig):
     """Gemma 4 renderer config."""
@@ -393,11 +366,6 @@ class Gemma4RendererConfig(BaseRendererConfig):
 
     preserve_thinking: bool = False
     """Keep thinking on historical tool-call turns when the template permits it."""
-
-    image_cache_max: int = 256
-    """FIFO bound on processed image entries. Renderer-internal."""
-
-    _internal_fields = frozenset({"image_cache_max"})
 
     @model_validator(mode="after")
     def _check_thinking_retention(self) -> Self:
@@ -613,16 +581,6 @@ class InklingRendererConfig(BaseRendererConfig):
     Default ``0.9`` matches the template's own default (equivalent to
     ``"high"``)."""
 
-    image_cache_max: int = 256
-    """FIFO bound on the per-renderer image-processor cache. Renderer-
-    internal — not a Jinja chat-template kwarg."""
-
-    audio_cache_max: int = 256
-    """FIFO bound on the per-renderer audio-processor cache. Renderer-
-    internal — not a Jinja chat-template kwarg."""
-
-    _internal_fields = frozenset({"image_cache_max", "audio_cache_max"})
-
     @model_validator(mode="after")
     def _check_reasoning_effort(self) -> Self:
         eff = self.reasoning_effort
@@ -772,11 +730,6 @@ class KimiK25RendererConfig(BaseRendererConfig):
     ``False`` it prefills ``<think></think>``. The kwarg is named
     ``thinking`` (not ``enable_thinking``) to match the upstream chat
     template's native variable name."""
-
-    image_cache_max: int = 256
-    """See :class:`Qwen35RendererConfig.image_cache_max`."""
-
-    _internal_fields = frozenset({"image_cache_max"})
 
 
 class LagunaXS2RendererConfig(BaseRendererConfig):

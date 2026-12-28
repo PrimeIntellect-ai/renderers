@@ -27,14 +27,12 @@ from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
 
 from renderers.base import (
     Message,
-    MultiModalData,
     ParsedResponse,
     ParsedToolCall,
     RenderedTokens,
     Tokenizer,
     ToolCallParseStatus,
     ToolSpec,
-    _require_transformers,
     load_json,
     message_reasoning,
     reject_assistant_in_extension,
@@ -46,11 +44,8 @@ from renderers.base import (
 
 from renderers.configs import Gemma4RendererConfig
 from renderers.qwen3_vl import (
-    _image_hash,
     _is_image_part,
     _is_video_part,
-    _load_pil_image,
-    _store_image,
 )
 from renderers.stream import BufferedTokenStream, TokenRenderer
 
@@ -365,17 +360,13 @@ class Gemma4Renderer(TokenRenderer):
         return False
 
     _config_cls = Gemma4RendererConfig
-    supports_process_multimodal = True
 
     def __init__(
         self,
         tokenizer: Tokenizer,
         config: Gemma4RendererConfig | None = None,
-        *,
-        processor: Any = None,
     ):
         self._tokenizer = tokenizer
-        self._processor = processor
         self.config = config or Gemma4RendererConfig()
         model_name = getattr(tokenizer, "name_or_path", "")
         chat_template = getattr(tokenizer, "chat_template", "") or ""
@@ -417,7 +408,6 @@ class Gemma4Renderer(TokenRenderer):
         self._eoi = self._required_id("<image|>")
         self._model_prefix = self._encode("model\n")
         self._thought_prefix = self._encode("thought\n")
-        self._image_cache: dict[str, tuple[Any, int]] = {}
 
     def _required_id(self, token: str) -> int:
         token_id = self._tokenizer.convert_tokens_to_ids(token)
@@ -430,46 +420,6 @@ class Gemma4Renderer(TokenRenderer):
     def mm_token_type_id_map(self) -> dict[int, int]:
         return {self._image: 1}
 
-    def _get_processor(self):
-        if self._processor is not None:
-            return self._processor
-        name = getattr(self._tokenizer, "name_or_path", None)
-        if not name:
-            raise RuntimeError(
-                "Gemma4Renderer needs Gemma4Processor for image inputs. Pass "
-                "processor=AutoProcessor.from_pretrained(...) or use a tokenizer "
-                "with a known name_or_path."
-            )
-        transformers = _require_transformers("Auto-loading a Gemma 4 processor")
-        try:
-            self._processor = transformers.AutoProcessor.from_pretrained(name)
-        except (ImportError, ValueError) as exc:
-            raise RuntimeError(
-                "Gemma 4 image rendering requires a Transformers release with "
-                "Gemma4Processor support. Upgrade Transformers and retry."
-            ) from exc
-        return self._processor
-
-    def _process_image(self, part: dict[str, Any]):
-        pil = _load_pil_image(part)
-        image_hash = _image_hash(pil)
-        cached = self._image_cache.get(image_hash)
-        if cached is not None:
-            output, count = cached
-            return output, count, image_hash
-        processor = self._get_processor()
-        output = processor.image_processor(images=[pil], return_tensors="np")
-        counts = output.get("num_soft_tokens_per_image")
-        if counts is None:
-            raise RuntimeError(
-                "Gemma4ImageProcessor did not return num_soft_tokens_per_image."
-            )
-        count = int(counts[0])
-        _store_image(
-            self._image_cache, image_hash, (output, count), self.config.image_cache_max
-        )
-        return output, count, image_hash
-
     @classmethod
     def _is_user_query_message(cls, msg: Message) -> bool:
         return msg.get("role") == "user"
@@ -481,26 +431,9 @@ class Gemma4Renderer(TokenRenderer):
         *,
         assistant_body: bool,
     ) -> None:
-        if em.raw_media:
-            # The engine puts the begin and end tokens around the image too.
-            em.special(self._image, is_sampled=assistant_body, is_content=True)
-            em.add_placeholder("image", part)
-            return
-        output, count, image_hash = self._process_image(part)
-        em.special(
-            self._boi,
-            is_sampled=assistant_body,
-            is_content=assistant_body,
-        )
-        for _ in range(count):
-            em.special(self._image, is_sampled=assistant_body, is_content=True)
-        item = {k: output[k] for k in ("pixel_values", "image_position_ids")}
-        em.add_media("image", image_hash, item, tokens=count)
-        em.special(
-            self._eoi,
-            is_sampled=assistant_body,
-            is_content=assistant_body,
-        )
+        # The engine puts the begin and end tokens around the image.
+        em.special(self._image, is_sampled=assistant_body, is_content=True)
+        em.add_media("image", part)
 
     def _emit_content(
         self,
@@ -636,13 +569,11 @@ class Gemma4Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
-        process_multimodal: bool = True,
     ) -> RenderedTokens:
         if not messages:
             raise ValueError("No messages provided.")
 
         em = BufferedTokenStream(self._tokenizer)
-        em.raw_media = not process_multimodal
 
         em.set_msg_idx(-1)
         em.special(self._bos)
@@ -1104,8 +1035,6 @@ class Gemma4Renderer(TokenRenderer):
         new_messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
-        previous_multi_modal_data: MultiModalData | None = None,
-        process_multimodal: bool = True,
     ) -> RenderedTokens | None:
         if (
             not previous_prompt_ids
@@ -1148,12 +1077,7 @@ class Gemma4Renderer(TokenRenderer):
         if previous_ids is None or previous_ids[-1] == self._eos:
             return None
 
-        em = BufferedTokenStream(
-            self._tokenizer,
-            previous_ids,
-            previous_multi_modal_data if process_multimodal else None,
-        )
-        em.raw_media = not process_multimodal
+        em = BufferedTokenStream(self._tokenizer, previous_ids)
 
         if previous_ids[-1] == self._tool_response_start:
             if any(message.get("role") != "tool" for message in new_messages):

@@ -13,8 +13,7 @@ r = create_renderer(tokenizer, chat_template_kwargs={"enable_thinking": False})
 `RendererConfig` is a pydantic discriminated union, one variant per renderer,
 dispatched on the `name` field. Most variants reject unknown fields at
 construction. A field can either mirror a chat-template kwarg or configure a
-renderer-only behavior such as parsing, image caching, or Harmony preamble
-construction.
+renderer-only behavior such as parsing or Harmony preamble construction.
 
 ## Per-renderer configs
 
@@ -31,12 +30,12 @@ product in `tests/test_parity.py`.
 | Qwen3 / Qwen3-Next Thinking-2507 | `Qwen3Thinking2507RendererConfig` | - | - |
 | PrimeIntellect Qwen3 | `PrimeQwen3RendererConfig` | - | - |
 | INTELLECT-3 / 3.1 | `Intellect3RendererConfig` | - | - |
-| Qwen3.5 | `Qwen35RendererConfig` | `enable_thinking`, `add_vision_id` | `image_cache_max` |
-| Qwen3.6 | `Qwen36RendererConfig` | `enable_thinking`, `add_vision_id`, `preserve_thinking` | `image_cache_max` |
-| Qwen3.8 | `Qwen38RendererConfig` | `enable_thinking`, `add_vision_id`, `preserve_thinking`, `reasoning_effort` | `image_cache_max` |
-| Qwen4 | `Qwen4RendererConfig` | `enable_thinking`, `preserve_thinking`, `reasoning_effort` | `image_cache_max` |
-| Qwen3-VL | `Qwen3VLRendererConfig` | `add_vision_id` | `image_cache_max` |
-| Gemma 4 | `Gemma4RendererConfig` | `enable_thinking`, `preserve_thinking` | `image_cache_max` |
+| Qwen3.5 | `Qwen35RendererConfig` | `enable_thinking`, `add_vision_id` | - |
+| Qwen3.6 | `Qwen36RendererConfig` | `enable_thinking`, `add_vision_id`, `preserve_thinking` | - |
+| Qwen3.8 | `Qwen38RendererConfig` | `enable_thinking`, `add_vision_id`, `preserve_thinking`, `reasoning_effort` | - |
+| Qwen4 | `Qwen4RendererConfig` | `enable_thinking`, `preserve_thinking`, `reasoning_effort` | - |
+| Qwen3-VL | `Qwen3VLRendererConfig` | `add_vision_id` | - |
+| Gemma 4 | `Gemma4RendererConfig` | `enable_thinking`, `preserve_thinking` | - |
 | GLM-5 / 5.1 | `GLM5RendererConfig` / `GLM51RendererConfig` | `enable_thinking`, `clear_thinking` | - |
 | GLM-5.3 / 5.3 Flash | `GLM53RendererConfig` / `GLM53FlashRendererConfig` | `clear_thinking`, `reasoning_effort` | - |
 | GLM-4.5 | `GLM45RendererConfig` | `enable_thinking` | - |
@@ -44,8 +43,8 @@ product in `tests/test_parity.py`.
 | Muse Glimmer | `MuseGlimmerRendererConfig` | `reasoning_strength`, `knowledge_cutoff`, `current_date` | - |
 | Hy3 | `Hy3RendererConfig` | `reasoning_effort`, `preserved_thinking`, `is_training`, `raw_last_assistant`, `fallback_strategy` | - |
 | Kimi K2 | `KimiK2RendererConfig` | - | `enable_thinking` |
-| Kimi K2.5 / 2.6 | `KimiK25RendererConfig` | `thinking` | `image_cache_max` |
-| Inkling / Inkling-Small | `InklingRendererConfig` | `reasoning_effort` | `image_cache_max`, `audio_cache_max` |
+| Kimi K2.5 / 2.6 | `KimiK25RendererConfig` | `thinking` | - |
+| Inkling / Inkling-Small | `InklingRendererConfig` | `reasoning_effort` | - |
 | Inkling 2 Small / Mini | `Inkling2RendererConfig` | `reasoning_effort` | - |
 | Laguna XS.2 | `LagunaXS2RendererConfig` | `enable_thinking`, `render_assistant_messages_raw` | - |
 | Laguna M.1 | `LagunaM1RendererConfig` | `enable_thinking`, `render_assistant_messages_raw` | - |

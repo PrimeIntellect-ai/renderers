@@ -8,7 +8,6 @@ from parity import models_for
 from renderers import Gemma4Renderer, create_renderer
 from renderers.base import MODEL_RENDERER_MAP, MULTIMODAL_MODELS
 from renderers.configs import Gemma4RendererConfig
-from tests.model_assets import load_test_processor
 from tests.model_assets import load_test_tokenizer as load_tokenizer
 
 pytestmark = pytest.mark.model
@@ -299,55 +298,16 @@ def test_parser_recovers_prompt_opened_post_tool_reasoning():
     assert direct.content == "Direct answer."
 
 
-def _image_renderer():
-    """A Gemma 4 renderer with a live ``Gemma4Processor``, or a skip."""
-    tokenizer, _ = _gemma4()
-    renderer = Gemma4Renderer(
-        tokenizer, processor=load_test_processor("google/gemma-4-31B-it")
-    )
-    try:
-        renderer._get_processor()
-    except (RuntimeError, OSError) as exc:  # pragma: no cover - env dependent
-        pytest.skip(f"Gemma4Processor unavailable: {exc}")
-    return tokenizer, renderer
-
-
-def _tiny_image():
-    from PIL import Image
-
-    return Image.new("RGB", (224, 224), color=(128, 192, 255))
-
-
 @pytest.mark.multimodal
-@pytest.mark.parametrize("size", [(224, 224), (448, 224), (224, 448)])
-def test_real_processor_keeps_one_batched_row_per_image(size):
-    """Guard the ``MultiModalFieldConfig.batched('image')`` contract with
-    live Gemma4Processor output rather than synthetic tensor shapes."""
-    from PIL import Image
-
-    _, renderer = _image_renderer()
-    image = Image.new("RGB", size, color=(128, 192, 255))
-    rendered = renderer.render(
-        [{"role": "user", "content": [{"type": "image", "image": image}]}]
-    )
-    item = rendered.multi_modal_data.mm_items["image"][0]
-    placeholder = rendered.multi_modal_data.mm_placeholders["image"][0]
-
-    assert item["pixel_values"].shape[0] == 1
-    assert item["image_position_ids"].shape[0] == 1
-    assert item["pixel_values"].shape[1] == item["image_position_ids"].shape[1]
-    assert placeholder.length > 0
-
-
-@pytest.mark.multimodal
-def test_schema_unified_image_parts_still_expand_image_tokens():
+def test_schema_unified_image_parts_survive():
     """``Dataset.from_list`` unifies the Arrow schema across a content list,
     so an image part round-tripped through a dataset carries ``text: None``
     (and text parts carry ``image: None``). Dispatching on ``"text" in part``
-    before classifying media would route the image into the text branch,
-    emit nothing, and silently skip soft-token expansion."""
-    tokenizer, renderer = _image_renderer()
-    image = _tiny_image()
+    before classifying media would route the image into the text branch and
+    emit nothing."""
+    tokenizer, _ = _gemma4()
+    renderer = Gemma4Renderer(tokenizer)
+    image = "https://example.invalid/a.png"
     plain = [
         {
             "role": "user",
@@ -371,23 +331,18 @@ def test_schema_unified_image_parts_still_expand_image_tokens():
     roundtripped = renderer.render(schema_unified)
 
     image_id = tokenizer.convert_tokens_to_ids("<|image|>")
-    assert baseline.token_ids.count(image_id) > 0
+    assert baseline.token_ids.count(image_id) == 1
     assert roundtripped.token_ids == baseline.token_ids
-    assert (
-        roundtripped.multi_modal_data.mm_hashes == baseline.multi_modal_data.mm_hashes
-    )
-    assert (
-        roundtripped.multi_modal_data.mm_placeholders
-        == baseline.multi_modal_data.mm_placeholders
-    )
+    assert [m.offset for m in roundtripped.media] == [m.offset for m in baseline.media]
 
 
 @pytest.mark.multimodal
 def test_schema_unified_tool_response_image_parts_survive():
     """Same hazard on the tool-response path, which also has to keep
     accepting untyped text parts."""
-    tokenizer, renderer = _image_renderer()
-    image = _tiny_image()
+    tokenizer, _ = _gemma4()
+    renderer = Gemma4Renderer(tokenizer)
+    image = "https://example.invalid/a.png"
     messages = [
         {"role": "user", "content": "Look it up."},
         {
@@ -413,8 +368,7 @@ def test_schema_unified_tool_response_image_parts_survive():
     rendered = renderer.render(messages)
 
     image_id = tokenizer.convert_tokens_to_ids("<|image|>")
-    assert rendered.token_ids.count(image_id) > 0
-    assert rendered.multi_modal_data.mm_hashes["image"]
+    assert rendered.token_ids.count(image_id) == len(rendered.media) == 1
     assert "captured" in tokenizer.decode(rendered.token_ids, skip_special_tokens=False)
 
 

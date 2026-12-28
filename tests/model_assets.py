@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from renderers.base import _filter_optional_remote_imports, load_tokenizer
+from renderers.base import load_tokenizer
 
 MODEL_REVISIONS = {
     "MiniMaxAI/MiniMax-M2": "2a6104622dd83ee7e424e7d218736021a56745bd",
@@ -68,6 +68,7 @@ MODEL_REVISIONS = {
     "zai-org/GLM-5.1": "26e1bd6e011feb778d25ae34b09b07074139d92d",
     "zai-org/GLM-5.3": "ba32f8c19c8738e2c57c71798c601d477a7bf844",
     "zai-org/GLM-5.3-BF16": "abf42e6c0e53bc29a875511301e7b7fcd220315b",
+    "zai-org/GLM-5.3-Flash": "46a050bec13002ad29ee795c16e61cf4fa3c4a9c",
     "zai-org/GLM-5.3-Flash-BF16": "f9fed3bbc82291073373d67452e9f25317ef7577",
 }
 
@@ -88,27 +89,3 @@ def model_revision(model: str) -> str:
 
 def load_test_tokenizer(model: str):
     return load_tokenizer(model, revision=model_revision(model))
-
-
-def load_test_processor(model: str):
-    from transformers import AutoProcessor
-
-    trust = model in {
-        "moonshotai/Kimi-K2.5",
-        "moonshotai/Kimi-K2.6",
-        "nvidia/NVIDIA-Nemotron-3.5-Super-EA-09112026",
-        "Qwen/Qwen4-35B-A3B",
-        "Qwen/Qwen4-35B-A3B-FP8",
-    }
-    if trust:
-        with _filter_optional_remote_imports():
-            return AutoProcessor.from_pretrained(
-                model,
-                revision=model_revision(model),
-                trust_remote_code=True,
-            )
-    return AutoProcessor.from_pretrained(
-        model,
-        revision=model_revision(model),
-        trust_remote_code=False,
-    )

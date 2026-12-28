@@ -29,14 +29,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from renderers.base import (
-    TRUSTED_REVISIONS,
     Message,
-    MultiModalData,
     ParsedResponse,
     RenderedTokens,
     Tokenizer,
     ToolSpec,
-    _require_transformers,
     load_json,
     message_reasoning,
     reject_assistant_in_extension,
@@ -46,12 +43,7 @@ from renderers.base import (
 )
 from renderers.configs import Qwen4RendererConfig
 from renderers.parsing import parse_qwen4
-from renderers.qwen3_vl import (
-    IMAGE_TYPES,
-    _image_hash,
-    _load_pil_image,
-    _store_image,
-)
+from renderers.qwen3_vl import IMAGE_TYPES
 from renderers.reasoning import prompt_ends_in_reasoning, scan_reasoning
 from renderers.stream import TokenRenderer, TokenStream
 
@@ -305,17 +297,9 @@ def _is_user_query(msg: Message) -> bool:
 class _Qwen4Stream(TokenStream):
     """In ``text``, special tokens stay text. ``control`` writes the real ones."""
 
-    def __init__(
-        self,
-        renderer: Qwen4Renderer,
-        previous_ids: Sequence[int] = (),
-        previous_media: MultiModalData | None = None,
-    ) -> None:
+    def __init__(self, renderer: Qwen4Renderer, previous_ids: Sequence[int] = ()):
         super().__init__(
-            renderer._tokenizer,
-            previous_ids,
-            previous_media,
-            encode=renderer._encode_data,
+            renderer._tokenizer, previous_ids, encode=renderer._encode_data
         )
         self._encode_control = renderer._encode_special
 
@@ -334,7 +318,6 @@ class _Qwen4Stream(TokenStream):
 class Qwen4Renderer(TokenRenderer):
     """Deterministic message-to-token renderer for Qwen4 models."""
 
-    supports_process_multimodal = True
     supports_previous_tool_call_ids = True
     _config_cls: type = Qwen4RendererConfig
 
@@ -351,12 +334,8 @@ class Qwen4Renderer(TokenRenderer):
         self,
         tokenizer: Tokenizer,
         config: Qwen4RendererConfig | None = None,
-        *,
-        processor: Any = None,
     ):
         self._tokenizer = tokenizer
-        self._processor = processor
-        self._image_processor: Any = None
         self.config = config or Qwen4RendererConfig()
         self._reasoning_effort = self.config.effective_reasoning_effort
 
@@ -385,8 +364,6 @@ class Qwen4Renderer(TokenRenderer):
         self._audio_end = self._token_id(_AUDIO_END)
         self._audio_pad = self._token_id(_AUDIO_PAD)
 
-        self._image_cache: dict[str, tuple[Any, int]] = {}
-
     @property
     def mm_token_type_id_map(self) -> dict[int, int]:
         """Token-id to modality marker (1 = image, 2 = video)."""
@@ -410,77 +387,22 @@ class Qwen4Renderer(TokenRenderer):
             return list(tokenize_segment(text, allow_special=False))
         return list(self._tokenizer.encode(text, add_special_tokens=False))
 
-    def _get_image_processor(self):
-        if self._image_processor is not None:
-            return self._image_processor
-        if self._processor is not None:
-            self._image_processor = getattr(
-                self._processor, "image_processor", self._processor
-            )
-            return self._image_processor
-        name = getattr(self._tokenizer, "name_or_path", None)
-        if not name:
-            raise RuntimeError(
-                "Qwen4Renderer needs an image processor to render image parts. "
-                "Pass `processor=...` to the constructor, or load the tokenizer "
-                "with a known name_or_path."
-            )
-        transformers = _require_transformers("Auto-loading a Qwen4 image processor")
-        kwargs: dict[str, Any] = {}
-        revision = TRUSTED_REVISIONS.get(name)
-        if revision is not None:
-            kwargs["revision"] = revision
-        self._image_processor = transformers.AutoImageProcessor.from_pretrained(
-            name, **kwargs
-        )
-        return self._image_processor
-
-    def _process_image(self, part: dict[str, Any]):
-        pil = _load_pil_image(part)
-        image_hash = _image_hash(pil)
-        cached = self._image_cache.get(image_hash)
-        if cached is not None:
-            out, num_image_tokens = cached
-            return pil, out, num_image_tokens, image_hash
-        image_processor = self._get_image_processor()
-        out = image_processor(images=[pil], return_tensors="np")
-        grid_thw = out["image_grid_thw"][0]
-        merge_size = image_processor.merge_size
-        num_image_tokens = int(grid_thw.prod()) // (merge_size * merge_size)
-        _store_image(
-            self._image_cache,
-            image_hash,
-            (out, num_image_tokens),
-            self.config.image_cache_max,
-        )
-        return pil, out, num_image_tokens, image_hash
-
     def _emit_image(
         self,
         out: _Qwen4Stream,
-        process_multimodal: bool,
         part: dict[str, Any],
         msg_idx: int,
         *,
         is_content: bool,
     ) -> None:
-        n = 1
-        features = image_hash = None
-        if process_multimodal:
-            _, features, n, image_hash = self._process_image(part)
         out.special(self._vision_start, msg_idx)
-        out.ids([self._image_pad] * n, msg_idx, is_content=is_content)
-        if features is not None and image_hash is not None:
-            item = {k: features[k] for k in ("pixel_values", "image_grid_thw")}
-            out.add_media("image", image_hash, item, tokens=n)
-        else:
-            out.add_placeholder("image", part)
+        out.special(self._image_pad, msg_idx, is_content=is_content)
+        out.add_media("image", part)
         out.special(self._vision_end, msg_idx)
 
     def _emit_content_items(
         self,
         out: _Qwen4Stream,
-        process_multimodal: bool,
         items: list[_ContentItem],
         msg_idx: int,
         *,
@@ -495,25 +417,19 @@ class Qwen4Renderer(TokenRenderer):
                 # The model never samples media, in any role.
                 self._emit_image(
                     out,
-                    process_multimodal,
                     item.part,
                     msg_idx,
                     is_content=not is_sampled,
                 )
             elif item.kind == "video":
-                if process_multimodal:
-                    raise NotImplementedError(
-                        "Video parts are not yet supported by Qwen4Renderer."
-                    )
                 out.special(self._vision_start, msg_idx)
                 out.special(self._video_pad, msg_idx)
-                out.add_placeholder("video", item.part)
+                out.add_media("video", item.part)
                 out.special(self._vision_end, msg_idx)
             elif item.kind == "audio":
                 out.special(self._audio_start, msg_idx)
                 out.special(self._audio_pad, msg_idx)
-                if not process_multimodal:
-                    out.add_placeholder("audio", item.part)
+                out.add_media("audio", item.part)
                 out.special(self._audio_end, msg_idx)
 
     def _emit_generation_prompt(self, out: _Qwen4Stream) -> None:
@@ -528,7 +444,6 @@ class Qwen4Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
-        process_multimodal: bool = True,
     ) -> RenderedTokens:
         out = _Qwen4Stream(self)
 
@@ -568,7 +483,6 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}system\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    process_multimodal,
                     _extract_content_items(msg.get("content")),
                     orig_idx,
                 )
@@ -578,7 +492,6 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}user\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    process_multimodal,
                     _extract_content_items(msg.get("content")),
                     orig_idx,
                 )
@@ -588,7 +501,6 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}tool\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    process_multimodal,
                     _extract_content_items(msg.get("content")),
                     orig_idx,
                 )
@@ -620,7 +532,6 @@ class Qwen4Renderer(TokenRenderer):
                 if content_items:
                     self._emit_content_items(
                         out,
-                        process_multimodal,
                         content_items,
                         orig_idx,
                         is_sampled=True,
@@ -702,9 +613,7 @@ class Qwen4Renderer(TokenRenderer):
         new_messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,  # noqa: ARG002
-        previous_multi_modal_data: MultiModalData | None = None,
         previous_tool_call_ids: Sequence[str] | None = None,
-        process_multimodal: bool = True,
     ) -> RenderedTokens | None:
         """Extend ``previous_prompt_ids + previous_completion_ids`` with ``new_messages``.
 
@@ -765,11 +674,7 @@ class Qwen4Renderer(TokenRenderer):
         if previous_ids is None:
             return None
 
-        out = _Qwen4Stream(
-            self,
-            previous_ids,
-            previous_multi_modal_data if process_multimodal else None,
-        )
+        out = _Qwen4Stream(self, previous_ids)
 
         # Trailing newline after the previous assistant's <|im_end|>.
         out.control("\n")
@@ -785,7 +690,6 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}user\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    process_multimodal,
                     _extract_content_items(msg.get("content")),
                     orig_idx,
                 )
@@ -794,7 +698,6 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}system\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    process_multimodal,
                     _extract_content_items(msg.get("content")),
                     orig_idx,
                 )
@@ -803,7 +706,6 @@ class Qwen4Renderer(TokenRenderer):
                 out.control(f"{_IM_START}tool\n", orig_idx)
                 self._emit_content_items(
                     out,
-                    process_multimodal,
                     _extract_content_items(msg.get("content")),
                     orig_idx,
                 )

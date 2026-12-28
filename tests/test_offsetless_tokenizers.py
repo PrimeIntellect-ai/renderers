@@ -120,7 +120,7 @@ def _assert_offsetless_contract(expected: Any, actual: Any, renderer: Any) -> No
     assert actual.is_content == expected.is_content
     assert actual.message_roles == expected.message_roles
     assert actual.message_tool_names == expected.message_tool_names
-    assert actual.multi_modal_data == expected.multi_modal_data
+    assert actual.media == expected.media
 
 
 @pytest.mark.parametrize("messages,tools,add_generation_prompt", CASES)

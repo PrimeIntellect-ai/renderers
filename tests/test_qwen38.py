@@ -215,18 +215,12 @@ def test_qwen38_structured_content_render_and_bridge(role, with_image):
     original = deepcopy(noisy)
     messages = [noisy, *prior] if role == "system" else [*prior, noisy]
     expected_messages = [clean, *prior] if role == "system" else [*prior, clean]
-    assert renderer.render(messages, process_multimodal=False) == renderer.render(
-        expected_messages, process_multimodal=False
-    )
+    assert renderer.render(messages) == renderer.render(expected_messages)
     if role in {"user", "tool"}:
         previous = renderer.render_ids(prior)
-        actual = renderer.bridge_to_next_turn(
-            previous, [], [noisy], process_multimodal=False
-        )
+        actual = renderer.bridge_to_next_turn(previous, [], [noisy])
         assert actual is not None
-        assert actual == renderer.bridge_to_next_turn(
-            previous, [], [clean], process_multimodal=False
-        )
+        assert actual == renderer.bridge_to_next_turn(previous, [], [clean])
     assert noisy == original
 
 

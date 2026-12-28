@@ -40,12 +40,9 @@ A renderer adds each new turn to the tokens so far, so sampled tokens never chan
 ## Install
 
 ```bash
-uv add renderers                   # text, with your own tokenizer object
+uv add renderers                   # with your own tokenizer object
 uv add 'renderers[transformers]'   # also loads tokenizers from Hugging Face
-uv add 'renderers[multimodal]'     # also processes images and audio
 ```
-
-Some image processors need `torchvision` as well.
 
 ## Usage
 
@@ -138,16 +135,16 @@ renderer = create_renderer(tokenizer, chat_template_kwargs={"clear_thinking": Fa
 | | Qwen4 | `qwen4` | images |
 | <img src="docs/images/logos/zai.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Z.ai | GLM-4.5-Air | `glm-4.5` | |
 | | GLM-4.7-Flash, GLM-5, 5.1, 5.3 | `glm-5`, `glm-5.1`, `glm-5.3` | |
-| | GLM-5.3-Flash | `glm-5.3-flash` | images\* |
+| | GLM-5.3-Flash | `glm-5.3-flash` | images |
 | <img src="docs/images/logos/deepseek.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;DeepSeek | DeepSeek V3, R1, R1-0528 | `deepseek-v3`, `deepseek-r1`, `deepseek-r1-0528` | |
-| | DeepSeek V4 Flash 0731, V4.1 Flash\*\* | `deepseek-v4`, `deepseek-v4.1` | |
+| | DeepSeek V4 Flash 0731, V4.1 Flash\* | `deepseek-v4`, `deepseek-v4.1` | |
 | <img src="docs/images/logos/moonshotai.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Moonshot&nbsp;AI | Kimi K2 | `kimi-k2` | |
 | | Kimi K2.5, K2.6 | `kimi-k2.5` | images |
 | <img src="docs/images/logos/minimax.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;MiniMax | MiniMax M2, M2.1, M2.5 | `minimax-m2` | |
 | <img src="docs/images/logos/google.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Google | Gemma 4 | `gemma4` | images |
 | <img src="docs/images/logos/openai.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;OpenAI | gpt-oss | `gpt-oss` | |
 | <img src="docs/images/logos/meta.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Meta | Llama 3.2 | `llama-3` | |
-| | Muse Glimmer | `muse-glimmer` | images\* |
+| | Muse Glimmer | `muse-glimmer` | images |
 | <img src="docs/images/logos/nvidia.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;NVIDIA | Nemotron 3 Nano, Super, Ultra | `nemotron-3`, `nemotron-3-ultra` | |
 | | Nemotron 3.5 Lightning, Super EA | `nemotron-3.5` | images (Super EA) |
 | <img src="docs/images/logos/poolside.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Poolside | Laguna XS.2, M.1, XS-2.1, S-2.1 | `laguna-xs.2`, `laguna-m.1`, `laguna-xs-2.1`, `laguna-s-2.1` | |
@@ -156,13 +153,13 @@ renderer = create_renderer(tokenizer, chat_template_kwargs={"clear_thinking": Fa
 | | Inkling 2 Small, Mini | `inkling-2` | |
 | <img src="docs/images/logos/prime-intellect.png" width="16" height="16" alt="" align="absmiddle">&nbsp;&nbsp;Prime&nbsp;Intellect | INTELLECT-4 | `intellect-4` | |
 | | INTELLECT-3, 3.1 | `intellect-3` | |
-| | Qwen3 0.6B, 1.7B\*\*\* | `prime-qwen3` | |
+| | Qwen3 0.6B, 1.7B\*\* | `prime-qwen3` | |
 
-\* One placeholder per image. The inference engine has to process the images itself.
+The renderers write one token per image or audio clip. The inference engine [processes them](docs/rollouts.md#images-and-audio).
 
-\*\* Not chosen by name: pass `DeepSeekV41RendererConfig()`.
+\* Not chosen by name: pass `DeepSeekV41RendererConfig()`.
 
-\*\*\* Our own versions of Qwen3 with a different chat template, which prime-rl uses in its CI. Qwen's own models use `qwen3`.
+\*\* Our own versions of Qwen3 with a different chat template, which prime-rl uses in its CI. Qwen's own models use `qwen3`.
 
 `create_renderer` raises an error for an unknown model, since a wrong template would corrupt prompts without any other sign. If your fine-tune uses the template of a supported model, pass that renderer's config. Otherwise, [write your own renderer](docs/custom-renderers.md).
 

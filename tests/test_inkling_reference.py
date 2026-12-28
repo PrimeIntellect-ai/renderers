@@ -7,7 +7,7 @@ import pytest
 
 from renderers import create_renderer
 from tests.model_assets import load_test_tokenizer
-from tests.reference_rendering import render_reference
+from tests.reference_rendering import import_tml_renderers, render_reference
 
 pytestmark = pytest.mark.model
 
@@ -45,9 +45,7 @@ _STOP = "<|content_model_end_sampling|>"
 
 @pytest.fixture(scope="module")
 def tml():
-    return pytest.importorskip(
-        "tml_renderers", reason="Install tml-renderers==0.4.2 to run reference parity"
-    )
+    return import_tml_renderers()
 
 
 @pytest.fixture(

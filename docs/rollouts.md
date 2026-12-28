@@ -46,7 +46,9 @@ A renderer can't help if the agent framework changes earlier messages itself.
 
 ## Images and audio
 
-With `process_multimodal=False`, `render` and `bridge_to_next_turn` emit one token per image or audio clip and don't process it. `rendered.media` says which token stands for which content part. vLLM takes such a prompt together with the raw media and puts in the right number of tokens. `renderers.client.generate(..., process_multimodal=False)` sends both.
+`render` and `bridge_to_next_turn` emit one token per image or audio clip and don't process it. `rendered.media` says which token stands for which content part. vLLM takes such a prompt together with the raw media and puts in the right number of tokens. `renderers.client.generate` sends both.
+
+For training, `build_training_sample` returns the same `media`. The trainer has to process each part and repeat its token as often as the model needs.
 
 ## Prefix stability
 

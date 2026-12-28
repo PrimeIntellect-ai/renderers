@@ -615,48 +615,5 @@ def test_qwen4_bridge_to_next_turn_roundtrips():
     )
 
 
-def test_qwen4_multimodal_image_placeholder_and_expansion():
-    from PIL import Image
-
-    tokenizer, renderer = _qwen4(QWEN4_MODELS[0])
-    img = Image.new("RGB", (64, 64), color=(128, 64, 32))
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "image", "image": img},
-                {"type": "text", "text": "Describe this image."},
-            ],
-        }
-    ]
-
-    # Unexpanded (process_multimodal=False) matches tokenizer.apply_chat_template token-for-token.
-    unexpanded = renderer.render(
-        messages, add_generation_prompt=True, process_multimodal=False
-    )
-    assert unexpanded.token_ids == _expected(
-        tokenizer, messages, add_generation_prompt=True
-    )
-    assert unexpanded.multi_modal_data is None
-
-    # Expanded (process_multimodal=True) populates multi_modal_data and expands <|image_pad|>.
-    expanded = renderer.render(
-        messages, add_generation_prompt=True, process_multimodal=True
-    )
-    assert expanded.multi_modal_data is not None
-    placeholders = expanded.multi_modal_data.mm_placeholders["image"]
-    assert len(placeholders) == 1
-    ph = placeholders[0]
-    assert ph.length >= 1
-    assert (
-        expanded.token_ids[ph.offset : ph.offset + ph.length]
-        == [renderer._image_pad] * ph.length
-    )
-    assert expanded.token_ids[ph.offset - 1] == renderer._vision_start
-    assert expanded.token_ids[ph.offset + ph.length] == renderer._vision_end
-    assert "pixel_values" in expanded.multi_modal_data.mm_items["image"][0]
-    assert "image_grid_thw" in expanded.multi_modal_data.mm_items["image"][0]
-
-
 def teardown_module():
     _qwen4.cache_clear()

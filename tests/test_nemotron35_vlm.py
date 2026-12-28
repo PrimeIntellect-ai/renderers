@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from renderers.base import MODEL_RENDERER_MAP, MULTIMODAL_MODELS, PlaceholderRange
+from renderers.base import MODEL_RENDERER_MAP, MULTIMODAL_MODELS
 from renderers.nemotron3 import Nemotron35Renderer
 
 MODEL = "nvidia/NVIDIA-Nemotron-3.5-Super-EA-09112026"
@@ -65,137 +62,45 @@ class _Tokenizer:
         )
 
 
-class _ImageProcessor:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def __call__(self, *, images: list[Any], return_tensors: str):
-        assert len(images) == 1
-        assert return_tensors == "np"
-        self.calls += 1
-        return {
-            "pixel_values": [[[[0.0]]]],
-            "num_tokens": [3],
-            "num_patches": [1],
-            "imgs_sizes": [(1, 1)],
-        }
-
-
 def test_private_super_is_registered_as_image_model():
     assert MODEL_RENDERER_MAP[MODEL] == "nemotron-3.5"
     assert MULTIMODAL_MODELS[MODEL] == {"image"}
 
 
-def test_image_content_expands_and_attaches_only_model_inputs():
-    Image = pytest.importorskip("PIL.Image")
-    image = Image.new("RGB", (4, 3), color=(10, 20, 30))
-    image_processor = _ImageProcessor()
-    processor = SimpleNamespace(image_processor=image_processor)
-    renderer = Nemotron35Renderer(_Tokenizer(), processor=processor)
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "What is shown? "},
-                {"type": "image", "image": image},
-                {"type": "text", "text": " Be concise."},
-            ],
-        }
-    ]
+def _image(name):
+    return {"type": "image_url", "image_url": {"url": f"https://example.test/{name}"}}
 
-    rendered = renderer.render(messages, add_generation_prompt=True)
 
-    assert messages[0]["content"][1]["image"] is image
-    assert image_processor.calls == 1
+def test_an_image_is_one_token():
+    renderer = Nemotron35Renderer(_Tokenizer())
+    rendered = renderer.render([{"role": "user", "content": [_image("a.png")]}])
     assert renderer.mm_token_type_id_map == {18: 1}
-    assert rendered.multi_modal_data is not None
-    assert rendered.multi_modal_data.mm_hashes.keys() == {"image"}
-    assert len(rendered.multi_modal_data.mm_hashes["image"]) == 1
-    placeholder = rendered.multi_modal_data.mm_placeholders["image"]
-    assert placeholder == [PlaceholderRange(offset=placeholder[0].offset, length=3)]
-    assert rendered.token_ids[placeholder[0].offset : placeholder[0].offset + 3] == [
-        18,
-        18,
-        18,
-    ]
-    assert rendered.multi_modal_data.mm_items == {
-        "image": [
-            {
-                "pixel_values": [[[[0.0]]]],
-                "num_tokens": [3],
-                "num_patches": [1],
-                "imgs_sizes": [(1, 1)],
-            }
-        ]
-    }
-
-
-def test_deferred_multimodal_processing_keeps_one_logical_image_token():
-    Image = pytest.importorskip("PIL.Image")
-    image = Image.new("RGB", (2, 2))
-    renderer = Nemotron35Renderer(
-        _Tokenizer(), processor=SimpleNamespace(image_processor=_ImageProcessor())
-    )
-
-    rendered = renderer.render(
-        [{"role": "user", "content": [{"type": "image", "image": image}]}],
-        process_multimodal=False,
-    )
-
     assert rendered.token_ids.count(18) == 1
-    assert rendered.multi_modal_data is None
     [media] = rendered.media
     assert rendered.token_ids[media.offset] == 18
-    assert media.part["image"] is image
+    assert media.part == _image("a.png")
 
 
-def test_raw_images_need_one_placeholder_each():
+def test_two_images_are_numbered():
+    content = [_image("a.png"), {"type": "text", "text": "compare"}, _image("b.png")]
+    renderer = Nemotron35Renderer(_Tokenizer())
+    rendered = renderer.render([{"role": "user", "content": content}])
+    text = _Tokenizer().decode(rendered.token_ids)
+    assert "<image 1><image>compare<image 2><image>" in text
+    assert [m.part for m in rendered.media] == [content[0], content[2]]
+
+
+def test_images_need_one_placeholder_each():
     part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
     content = [{"type": "text", "text": "<image> and <image>"}, part]
     with pytest.raises(ValueError, match="one <image> placeholder per image"):
-        Nemotron35Renderer(_Tokenizer()).render(
-            [{"role": "user", "content": content}], process_multimodal=False
-        )
+        Nemotron35Renderer(_Tokenizer()).render([{"role": "user", "content": content}])
 
 
-def test_two_images_produce_two_distinct_placeholder_ranges():
-    Image = pytest.importorskip("PIL.Image")
-    renderer = Nemotron35Renderer(
-        _Tokenizer(), processor=SimpleNamespace(image_processor=_ImageProcessor())
-    )
-
-    rendered = renderer.render(
-        [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "image", "image": Image.new("RGB", (2, 2))},
-                    {"type": "text", "text": "compare"},
-                    {"type": "image", "image": Image.new("RGB", (3, 2))},
-                ],
-            }
-        ]
-    )
-
-    assert rendered.multi_modal_data is not None
-    placeholders = rendered.multi_modal_data.mm_placeholders["image"]
-    assert [placeholder.length for placeholder in placeholders] == [3, 3]
-    assert placeholders[0].offset + placeholders[0].length < placeholders[1].offset
-    assert len(rendered.multi_modal_data.mm_items["image"]) == 2
-
-
-def test_multimodal_bridge_uses_full_rerender_fallback():
+def test_a_new_image_needs_a_full_render():
     renderer = Nemotron35Renderer(_Tokenizer())
-
-    assert not renderer.supports_multimodal_bridge
-    assert (
-        renderer.bridge_to_next_turn(
-            [1],
-            [2],
-            [{"role": "user", "content": [{"type": "image", "image": object()}]}],
-        )
-        is None
-    )
+    new = [{"role": "user", "content": [_image("a.png")]}]
+    assert renderer.bridge_to_next_turn([1], [2], new) is None
 
 
 def test_text_only_nemotron35_tokenizer_does_not_need_image_token():
@@ -210,126 +115,3 @@ def test_text_only_nemotron35_tokenizer_does_not_need_image_token():
 
     assert renderer.mm_token_type_id_map == {}
     assert renderer.render_ids([{"role": "user", "content": "Hello"}])
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        "https://example.test/image.png",
-        "file:///tmp/image.png",
-        "/tmp/image.png",
-    ],
-)
-def test_nemotron35_rejects_network_and_filesystem_image_sources(source):
-    renderer = Nemotron35Renderer(
-        _Tokenizer(), processor=SimpleNamespace(image_processor=_ImageProcessor())
-    )
-
-    with pytest.raises(ValueError, match="in-memory images or data:image"):
-        renderer.render(
-            [
-                {
-                    "role": "user",
-                    "content": [{"type": "image_url", "image_url": {"url": source}}],
-                }
-            ]
-        )
-
-
-def test_nemotron35_rejects_unpinned_remote_processor(monkeypatch):
-    class _RemoteTokenizer(_Tokenizer):
-        name_or_path = "example/unreviewed-model"
-
-    monkeypatch.setattr(
-        "renderers.nemotron3._require_transformers",
-        lambda _: pytest.fail(
-            "unknown remote model must fail before transformers load"
-        ),
-    )
-    renderer = Nemotron35Renderer(_RemoteTokenizer())
-
-    with pytest.raises(RuntimeError, match="not approved for remote-code loading"):
-        renderer._get_processor()
-
-
-def test_nemotron35_rejects_unapproved_local_processor(tmp_path, monkeypatch):
-    class _LocalTokenizer(_Tokenizer):
-        name_or_path = str(tmp_path)
-
-    monkeypatch.setattr(
-        "renderers.nemotron3._require_transformers",
-        lambda _: pytest.fail("unapproved local model must fail before load"),
-    )
-
-    with pytest.raises(RuntimeError, match="explicitly injected reviewed processor"):
-        Nemotron35Renderer(_LocalTokenizer())._get_processor()
-
-
-def test_nemotron35_loads_approved_remote_processor_without_revision(monkeypatch):
-    calls = []
-    expected = object()
-    transformers = SimpleNamespace(
-        AutoProcessor=SimpleNamespace(
-            from_pretrained=lambda name, **kwargs: (
-                calls.append((name, kwargs)) or expected
-            )
-        )
-    )
-    monkeypatch.setattr(
-        "renderers.nemotron3._require_transformers", lambda _: transformers
-    )
-
-    assert Nemotron35Renderer(_Tokenizer())._get_processor() is expected
-    assert calls == [
-        (
-            MODEL,
-            {"trust_remote_code": True},
-        )
-    ]
-
-
-@pytest.mark.model
-@pytest.mark.multimodal
-def test_real_processor_token_parity_when_metadata_is_available():
-    metadata = os.environ.get("NEMOTRON35_VLM_METADATA")
-    if metadata is None:
-        pytest.skip("set NEMOTRON35_VLM_METADATA to the downloaded model metadata")
-    metadata_path = Path(metadata)
-    if not metadata_path.is_dir():
-        pytest.skip(f"Nemotron metadata directory does not exist: {metadata_path}")
-
-    Image = pytest.importorskip("PIL.Image")
-    transformers = pytest.importorskip("transformers")
-    tokenizer = transformers.AutoTokenizer.from_pretrained(metadata_path)
-    processor = transformers.AutoProcessor.from_pretrained(
-        metadata_path, trust_remote_code=True
-    )
-    renderer = Nemotron35Renderer(tokenizer, processor=processor)
-    images = [
-        Image.new("RGB", (2048, 256), color=(10, 20, 30)),
-        Image.new("RGB", (256, 2048), color=(30, 20, 10)),
-    ]
-    for selected_images in (images[:1], images):
-        content = [{"type": "text", "text": "Describe: "}]
-        content.extend({"type": "image", "image": image} for image in selected_images)
-        messages = [{"role": "user", "content": content}]
-
-        rendered = renderer.render(messages, add_generation_prompt=True)
-        prompt = processor.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True
-        )
-        expected = processor(
-            images=selected_images,
-            text=prompt,
-            return_tensors=None,
-        )["input_ids"][0]
-
-        assert rendered.token_ids == expected
-        assert rendered.multi_modal_data is not None
-        assert len(rendered.multi_modal_data.mm_items["image"]) == len(selected_images)
-        if len(selected_images) == 2:
-            shapes = [
-                tuple(item["pixel_values"].shape)
-                for item in rendered.multi_modal_data.mm_items["image"]
-            ]
-            assert shapes[0] != shapes[1]

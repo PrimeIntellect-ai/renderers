@@ -38,7 +38,6 @@ from typing import Any
 from renderers.base import (
     MediaPlaceholder,
     Message,
-    MultiModalData,
     ParsedResponse,
     ParsedToolCall,
     RenderedTokens,
@@ -250,7 +249,6 @@ class MuseGlimmerRenderer(TokenRenderer):
     """Deterministic message → token renderer for Muse Glimmer (ATEM)."""
 
     _config_cls = MuseGlimmerRendererConfig
-    supports_process_multimodal = True
 
     @property
     def is_prefix_stable(self) -> bool:
@@ -290,7 +288,7 @@ class MuseGlimmerRenderer(TokenRenderer):
     # ── media ───────────────────────────────────────────────────────────
 
     @staticmethod
-    def _validate_media(messages: list[Message], *, process_multimodal: bool) -> None:
+    def _validate_media(messages: list[Message]) -> None:
         for message in messages:
             content = message.get("content")
             if not isinstance(content, list):
@@ -308,11 +306,6 @@ class MuseGlimmerRenderer(TokenRenderer):
                     if role not in ("system", "user", "tool"):
                         raise NotImplementedError(
                             f"MuseGlimmerRenderer does not support images in {role!r} messages"
-                        )
-                    if process_multimodal:
-                        raise NotImplementedError(
-                            "MuseGlimmerRenderer renders images only with "
-                            "process_multimodal=False (one placeholder per image)"
                         )
 
     def _emit_body(
@@ -560,11 +553,10 @@ class MuseGlimmerRenderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
-        process_multimodal: bool = True,
     ) -> RenderedTokens:
         if not messages:
             raise ValueError("No messages provided.")
-        self._validate_media(messages, process_multimodal=process_multimodal)
+        self._validate_media(messages)
         stream = _TokenStream(self._tokenizer)
         stream.special(self._bos, -1, sampled=False, content=False)
         if not any(m.get("role") == "system" for m in messages):
@@ -601,13 +593,9 @@ class MuseGlimmerRenderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
         add_generation_prompt: bool = False,
-        process_multimodal: bool = True,
     ) -> list[int]:
         return self.render(
-            messages,
-            tools=tools,
-            add_generation_prompt=add_generation_prompt,
-            process_multimodal=process_multimodal,
+            messages, tools=tools, add_generation_prompt=add_generation_prompt
         ).token_ids
 
     def get_stop_token_ids(self) -> list[int]:
@@ -822,10 +810,8 @@ class MuseGlimmerRenderer(TokenRenderer):
         new_messages: list[Message],
         *,
         tools: list[ToolSpec] | None = None,
-        previous_multi_modal_data: MultiModalData | None = None,
-        process_multimodal: bool = True,
     ) -> RenderedTokens | None:
-        self._validate_media(new_messages, process_multimodal=process_multimodal)
+        self._validate_media(new_messages)
         if (
             not previous_prompt_ids
             or not new_messages

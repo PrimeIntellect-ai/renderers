@@ -15,6 +15,7 @@ from renderers import (
     GptOssRendererConfig,
     Nemotron3RendererConfig,
     Qwen3RendererConfig,
+    KimiK2RendererConfig,
     Qwen35RendererConfig,
     Qwen36RendererConfig,
     RendererConfig,
@@ -164,24 +165,24 @@ def test_chat_template_kwargs_validate_against_explicit_allowlist(monkeypatch):
 
 
 def test_chat_template_kwargs_reject_renderer_internal_fields(monkeypatch):
-    class _FakeQwen35:
+    class _FakeKimiK2:
         def __init__(self, tokenizer, config):
             self.config = config
 
-    monkeypatch.setitem(base.RENDERER_REGISTRY, "qwen3.5", _FakeQwen35)
+    monkeypatch.setitem(base.RENDERER_REGISTRY, "kimi-k2", _FakeKimiK2)
 
-    with pytest.raises(ValueError, match="image_cache_max"):
+    with pytest.raises(ValueError, match="enable_thinking"):
         create_renderer(
-            SimpleNamespace(name_or_path="fake/qwen35"),
-            Qwen35RendererConfig(),
-            chat_template_kwargs={"image_cache_max": 1},
+            SimpleNamespace(name_or_path="fake/kimi"),
+            KimiK2RendererConfig(),
+            chat_template_kwargs={"enable_thinking": False},
         )
 
     renderer = create_renderer(
-        SimpleNamespace(name_or_path="fake/qwen35"),
-        Qwen35RendererConfig(image_cache_max=1),
+        SimpleNamespace(name_or_path="fake/kimi"),
+        KimiK2RendererConfig(enable_thinking=False),
     )
-    assert renderer.config.image_cache_max == 1
+    assert renderer.config.enable_thinking is False
 
 
 def test_chat_template_kwargs_conflict_with_explicit_config():

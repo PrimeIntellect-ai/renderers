@@ -9,8 +9,6 @@ from typing import Any
 from renderers.base import (
     MediaPlaceholder,
     Message,
-    MultiModalData,
-    PlaceholderRange,
     RenderedTokens,
     Tokenizer,
     ToolSpec,
@@ -21,50 +19,24 @@ from renderers.base import (
 
 
 class _Tokens:
-    raw_media = False
-    """Whether to emit one token per image or clip, without processing it."""
-
-    def __init__(
-        self,
-        tokenizer: Tokenizer,
-        previous_ids: Sequence[int] = (),
-        previous_media: MultiModalData | None = None,
-    ) -> None:
+    def __init__(self, tokenizer: Tokenizer, previous_ids: Sequence[int] = ()) -> None:
         """Start after ``previous_ids``, the tokens a bridge continues.
 
         Nothing is known about those: they belong to no message, and count
-        neither as sampled nor as content. ``previous_media`` is copied.
+        neither as sampled nor as content.
         """
         n = len(previous_ids)
-        media = previous_media or MultiModalData()
         self._tokenizer = tokenizer
         self.token_ids: list[int] = list(previous_ids)
         self.message_indices: list[int] = [-1] * n
         self.sampled_mask: list[bool] = [False] * n
         self.is_content: list[bool] = [False] * n
         self._content_known = True
-        self._placeholders: list[MediaPlaceholder] = []
-        self._media = MultiModalData(
-            mm_hashes={k: list(v) for k, v in media.mm_hashes.items()},
-            mm_placeholders={k: list(v) for k, v in media.mm_placeholders.items()},
-            mm_items={k: list(v) for k, v in media.mm_items.items()},
-        )
+        self._media: list[MediaPlaceholder] = []
 
-    def add_media(
-        self, modality: str, media_hash: str, item: dict[str, Any], *, tokens: int
-    ) -> None:
-        """Record an image or audio clip. The last ``tokens`` tokens stand for it."""
-        media, offset = self._media, len(self.token_ids) - tokens
-        media.mm_hashes.setdefault(modality, []).append(media_hash)
-        media.mm_placeholders.setdefault(modality, []).append(
-            PlaceholderRange(offset=offset, length=tokens)
-        )
-        media.mm_items.setdefault(modality, []).append(item)
-
-    def add_placeholder(self, kind: str, part: Mapping[str, Any]) -> None:
-        """Record unprocessed media. The last token stands for it."""
-        offset = len(self.token_ids) - 1
-        self._placeholders.append(MediaPlaceholder(kind, offset, part))
+    def add_media(self, kind: str, part: Mapping[str, Any]) -> None:
+        """Record an image, audio clip or video. The last token stands for it."""
+        self._media.append(MediaPlaceholder(kind, len(self.token_ids) - 1, part))
 
     def rendered(self, messages: list[Message]) -> RenderedTokens:
         return RenderedTokens(
@@ -74,8 +46,7 @@ class _Tokens:
             is_content=self.is_content if self._content_known else [],
             message_roles=[m.get("role") or "" for m in messages],
             message_tool_names=extract_message_tool_names(messages),
-            multi_modal_data=None if self._media.is_empty() else self._media,
-            media=self._placeholders,
+            media=self._media,
         )
 
 
@@ -91,7 +62,6 @@ class TokenStream(_Tokens):
         self,
         tokenizer: Tokenizer,
         previous_ids: Sequence[int] = (),
-        previous_media: MultiModalData | None = None,
         *,
         encode: Callable[[str], list[int]] | None = None,
         overlap_is_content: bool = False,
@@ -99,7 +69,7 @@ class TokenStream(_Tokens):
         """``encode`` replaces plain encoding without special tokens.
         ``overlap_is_content`` is the default for :meth:`segments`.
         """
-        super().__init__(tokenizer, previous_ids, previous_media)
+        super().__init__(tokenizer, previous_ids)
         self._encode = encode or partial(tokenizer.encode, add_special_tokens=False)
         self._overlap_is_content = overlap_is_content
         self._short_texts: dict[str, list[int]] = {}
@@ -195,13 +165,8 @@ class BufferedTokenStream(_Tokens):
     doesn't split it.
     """
 
-    def __init__(
-        self,
-        tokenizer: Tokenizer,
-        previous_ids: Sequence[int] = (),
-        previous_media: MultiModalData | None = None,
-    ) -> None:
-        super().__init__(tokenizer, previous_ids, previous_media)
+    def __init__(self, tokenizer: Tokenizer, previous_ids: Sequence[int] = ()) -> None:
+        super().__init__(tokenizer, previous_ids)
         self._segments: list[tuple[str, bool]] = []
         self._segments_sampled = False
         self._msg_idx = -1

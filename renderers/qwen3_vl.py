@@ -35,6 +35,7 @@ from renderers.base import (
     name_and_arguments,
 )
 from renderers.configs import Qwen3VLRendererConfig
+from renderers.media import is_image_part, is_video_part
 from renderers.parsing import parse_qwen3
 from renderers.stream import BufferedTokenStream, TokenRenderer
 
@@ -53,37 +54,6 @@ _TOOLS_FOOTER = (
     '{"name": <function-name>, "arguments": <args-json-object>}\n'
     "</tool_call>"
 )
-
-
-# ``input_image`` is the name in OpenAI's Responses API.
-IMAGE_TYPES = ("image", "image_url", "input_image")
-
-
-def _is_image_part(item: Any) -> bool:
-    if not isinstance(item, dict):
-        return False
-    t = item.get("type")
-    if t in IMAGE_TYPES:
-        return True
-    if t is not None:
-        return False
-    # Untyped fallback for loosely-shaped image parts. Require a truthy
-    # value: HF Arrow schema unification (Dataset.from_list over a list of
-    # heterogeneous content dicts) fills missing keys with None, so any
-    # text part round-tripped through a Dataset will have ``image_url: None``
-    # as a key. Mere key presence isn't enough.
-    return bool(item.get("image")) or bool(item.get("image_url"))
-
-
-def _is_video_part(item: Any) -> bool:
-    if not isinstance(item, dict):
-        return False
-    t = item.get("type")
-    if t in ("video", "video_url"):
-        return True
-    if t is not None:
-        return False
-    return bool(item.get("video")) or bool(item.get("video_url"))
 
 
 class Qwen3VLRenderer(TokenRenderer):
@@ -156,7 +126,7 @@ class Qwen3VLRenderer(TokenRenderer):
                 if isinstance(item, str):
                     parts.append(item)
                 elif isinstance(item, dict):
-                    if _is_image_part(item) or _is_video_part(item):
+                    if is_image_part(item) or is_video_part(item):
                         continue
                     if "text" in item:
                         parts.append(item["text"])
@@ -383,9 +353,9 @@ class Qwen3VLRenderer(TokenRenderer):
             if isinstance(item, str):
                 em.text(item, is_content=True)
             elif isinstance(item, dict):
-                if _is_image_part(item):
+                if is_image_part(item):
                     self._emit_image(em, numbers, item)
-                elif _is_video_part(item):
+                elif is_video_part(item):
                     raise NotImplementedError(
                         "Video parts are not yet supported by Qwen3VLRenderer."
                     )

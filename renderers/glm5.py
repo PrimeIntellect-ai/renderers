@@ -37,7 +37,7 @@ from renderers.configs import (
     GLM53RendererConfig,
 )
 from renderers.parsing import parse_glm
-from renderers.qwen3_vl import IMAGE_TYPES
+from renderers.media import IMAGE_TYPES
 from renderers.stream import TokenRenderer, TokenStream
 
 _TOOLS_HEADER = (

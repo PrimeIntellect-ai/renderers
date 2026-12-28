@@ -1,4 +1,4 @@
-"""Text parity against Thinking Machines' published Inkling renderers."""
+"""Inkling renders, parses and bridges like the renderers of Thinking Machines."""
 
 import json
 from itertools import chain
@@ -7,9 +7,13 @@ import pytest
 
 from renderers import create_renderer
 from tests.model_assets import load_test_tokenizer
-from tests.reference_rendering import import_tml_renderers, render_reference
+from tests.reference import import_tml_renderers, render_reference
 
-pytestmark = pytest.mark.model
+MODELS = ["thinkingmachines/Inkling", "thinkingmachines/Inkling-2-Mini"]
+pytestmark = [
+    pytest.mark.model,
+    pytest.mark.parametrize("model", MODELS, scope="module"),
+]
 
 _SYSTEM = {"role": "system", "content": "Use tools when needed."}
 _USER = {"role": "user", "content": "Find the result."}
@@ -48,47 +52,17 @@ def tml():
     return import_tml_renderers()
 
 
-@pytest.fixture(
-    scope="module",
-    params=[
-        pytest.param(("Inkling", "Inkling"), id="Inkling"),
-        pytest.param(("Inkling-Small", "Inkling"), id="Inkling-Small"),
-        pytest.param(("Inkling-2-Small", "Inkling2"), id="Inkling-2-Small"),
-        pytest.param(("Inkling-2-Mini", "Inkling2"), id="Inkling-2-Mini"),
-    ],
-)
-def checkpoint(tml, request):
-    model, reference_name = request.param
-    tokenizer = load_test_tokenizer(f"thinkingmachines/{model}")
-    reference = getattr(tml.renderers, reference_name)
-    prefill = (
-        [tokenizer.convert_tokens_to_ids(_MODEL_ROLE)]
-        if reference_name == "Inkling"
-        else []
-    )
-    return tokenizer, reference, prefill
+@pytest.fixture(scope="module")
+def inkling(tml, model):
+    """The tokenizer, the reference, and what our prompt has more than the reference."""
+    tokenizer = load_test_tokenizer(model)
+    if "Inkling-2" in model:
+        return tokenizer, tml.renderers.Inkling2, []
+    return tokenizer, tml.renderers.Inkling, [tokenizer.vocab[_MODEL_ROLE]]
 
 
 def _token_ids(spans):
     return list(chain.from_iterable(span.span.int_tokens for span in spans))
-
-
-@pytest.mark.parametrize("effort", [0.2, 0.9])
-def test_generation_prompt_matches_tml(tml, checkpoint, effort):
-    tokenizer, reference_class, prefill = checkpoint
-    renderer = create_renderer(
-        tokenizer, chat_template_kwargs={"reasoning_effort": effort}
-    )
-    reference = reference_class(effort=effort)
-    history = [_SYSTEM, _USER, _TOOL_CALL, {**_TOOL_RESULT, "tool_call_id": "call_0"}]
-    native = tml.chat.MessageList.from_openai_chat_dicts(history, tools=_TOOLS)
-    spans, _ = reference.render_for_completion(native)
-
-    extra_stops = [tokenizer.convert_tokens_to_ids("<|endoftext|>")] if prefill else []
-    assert renderer.get_stop_token_ids() == reference.stop() + extra_stops
-    assert renderer.render_ids(history, tools=_TOOLS, add_generation_prompt=True) == (
-        _token_ids(spans) + prefill
-    )
 
 
 @pytest.mark.parametrize(
@@ -99,8 +73,8 @@ def test_generation_prompt_matches_tml(tml, checkpoint, effort):
     ],
     ids=["user", "tool"],
 )
-def test_literal_delimiter_matches_tml(tml, checkpoint, message):
-    tokenizer, reference_class, prefill = checkpoint
+def test_literal_delimiter_matches_tml(tml, inkling, message):
+    tokenizer, reference_class, prefill = inkling
     renderer = create_renderer(tokenizer)
     reference = reference_class(effort=0.9)
     history = [message]
@@ -185,8 +159,8 @@ def _result(content="Result", call_id="call_0", **keys):
         ),
     ],
 )
-def test_message_shapes_match_tml(tml, checkpoint, messages):
-    tokenizer, _, _ = checkpoint
+def test_message_shapes_match_tml(tml, inkling, messages):
+    tokenizer, _, _ = inkling
     for prompt in (False, True):
         rendered = create_renderer(tokenizer).render_ids(
             messages, tools=_TOOLS, add_generation_prompt=prompt
@@ -198,9 +172,9 @@ def test_message_shapes_match_tml(tml, checkpoint, messages):
         assert rendered == expected
 
 
-def test_numbers_match_tml(tml, checkpoint):
+def test_numbers_match_tml(tml, inkling):
     """Rust and Python spell large and small floats differently."""
-    tokenizer, _, _ = checkpoint
+    tokenizer, _, _ = inkling
     floats = [
         sign * digits * 10.0**exponent
         for sign in (1, -1)
@@ -219,8 +193,8 @@ def test_numbers_match_tml(tml, checkpoint):
     assert rendered == expected
 
 
-def test_supervised_tokens_and_weights_match_tml(tml, checkpoint):
-    tokenizer, reference_class, prefill = checkpoint
+def test_supervised_tokens_and_weights_match_tml(tml, inkling):
+    tokenizer, reference_class, prefill = inkling
     renderer = create_renderer(tokenizer)
     reference = reference_class(effort=0.9)
     history = [
@@ -279,8 +253,8 @@ def test_supervised_tokens_and_weights_match_tml(tml, checkpoint):
         ),
     ],
 )
-def test_sampled_turn_matches_tml(tml, checkpoint, sampled_text, tail):
-    tokenizer, reference_class, prefill = checkpoint
+def test_sampled_turn_matches_tml(tml, inkling, sampled_text, tail):
+    tokenizer, reference_class, prefill = inkling
     renderer = create_renderer(tokenizer)
     reference = reference_class(effort=0.9)
     native = tml.chat.MessageList.from_openai_chat_dicts([_SYSTEM, _USER], tools=_TOOLS)

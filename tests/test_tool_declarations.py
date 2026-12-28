@@ -9,8 +9,8 @@ import pytest
 
 from renderers import create_renderer
 from tests.model_assets import load_test_tokenizer
-from tests.parity import MODEL_CATALOG, ModelCase
-from tests.reference_rendering import render_reference
+from tests.models import MODELS
+from tests.reference import render_reference
 
 pytestmark = pytest.mark.model
 
@@ -39,11 +39,17 @@ _PROPERTIES: dict[str, Any] = {
     "one_of": {"oneOf": [_STRING, {"type": "integer"}]},
     "all_of": {"allOf": [_STRING]},
     "types": {"type": ["string", "null"]},
+    "all_types": {
+        "type": ["string", "number", "integer", "boolean", "object", "array", "null"]
+    },
+    "enum_types": {"type": ["string", "null"], "enum": ["x", None]},
+    "enum_boolean": {"type": "boolean", "enum": [True]},
     "nullable": {"type": "string", "nullable": True},
     "untyped": {"description": "anything"},
     "empty": {},
     "nested": _object({"b": _object({"c": _STRING}, required=["c"])}, required=["b"]),
     "map": {"type": "object", "additionalProperties": _STRING},
+    "any_map": {"type": "object", "additionalProperties": True},
     "objects": {"type": "array", "items": _object({"b": _STRING}, required=["b"])},
     "arrays": {"type": "array", "items": {"type": "array", "items": _STRING}},
     "items_missing": {"type": "array"},
@@ -58,6 +64,7 @@ _PARAMETERS: dict[str, dict[str, Any]] = {
     "no_properties": {"type": "object"},
     "empty_properties": _object({}),
     "closed": _object({"a": _STRING}, additionalProperties=False, title="T"),
+    "recursive": _object({"a": {"$ref": "#"}}),
     "defs": _object(
         {"b": {"$ref": "#/$defs/Z"}, "a": {"$ref": "#/$defs/A"}},
         **{"$defs": {"Z": _object({"z": {"$ref": "#/$defs/Z"}}), "A": _STRING}},
@@ -89,36 +96,36 @@ def _tool(name: str, function: dict[str, Any]) -> dict[str, Any]:
     return {"type": "function", "function": {"name": name, **function}}
 
 
-# Shapes every reference accepts share one prompt; the others get their own.
-_CASES = {
-    "parameters": [
+# One prompt each: Kimi K2.5 declares all tools differently if one is unusual.
+_TOOLS = [
+    *(
         _tool(name, {"description": f"Does {name}.", "parameters": parameters})
         for name, parameters in _PARAMETERS.items()
-    ],
-    **{name: [_tool(name, function)] for name, function in _FUNCTIONS.items()},
-}
+    ),
+    *(_tool(name, function) for name, function in _FUNCTIONS.items()),
+]
 
 
-@pytest.mark.parametrize("case", MODEL_CATALOG, ids=lambda case: case.model)
-def test_tool_declarations_match_reference(case: ModelCase):
-    tokenizer = load_test_tokenizer(case.model)
-    renderer = create_renderer(tokenizer)
+@pytest.mark.parametrize("model", MODELS, ids=lambda model: model.name)
+def test_tool_declarations_match_reference(model):
+    tokenizer = load_test_tokenizer(model.name)
+    renderer = create_renderer(tokenizer, model.config_class())
     messages = [{"role": "user", "content": "q"}]
-    compared = []
-    for name, tools in _CASES.items():
+    compared = 0
+    for tool in _TOOLS:
         try:
             expected = render_reference(
                 tokenizer,
                 copy.deepcopy(messages),
-                tools=copy.deepcopy(tools),
+                tools=[copy.deepcopy(tool)],
                 add_generation_prompt=True,
-                oracle=case.oracle,
-                **dict(case.oracle_defaults),
+                **model.reference_options,
             )
         except Exception:
             continue  # The reference rejects this shape, so nothing defines it.
-        got = renderer.render_ids(messages, tools=tools, add_generation_prompt=True)
+        got = renderer.render_ids(messages, tools=[tool], add_generation_prompt=True)
+        name = tool["function"]["name"]
         assert tokenizer.decode(got) == tokenizer.decode(expected), name
         assert got == expected, name
-        compared.append(name)
-    assert "parameters" in compared
+        compared += 1
+    assert compared >= len(_PARAMETERS)

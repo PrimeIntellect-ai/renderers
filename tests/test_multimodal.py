@@ -8,10 +8,11 @@ number of tokens there.
 from __future__ import annotations
 
 import asyncio
-from functools import cache
+import re
 
 import httpx
 import pytest
+from jinja2 import TemplateError
 
 from renderers import MULTIMODAL_MODELS, create_renderer
 from renderers.base import (
@@ -22,31 +23,22 @@ from renderers.base import (
 )
 from renderers.client import generate
 from renderers.configs import _config_class_for
-from renderers.qwen3_vl import _is_image_part, _is_video_part
-from tests.model_assets import load_test_tokenizer, model_revision
+from renderers.media import is_image_part, is_video_part
+from tests.model_assets import load_test_tokenizer
+from tests.models import MODELS
 
-pytestmark = [pytest.mark.model, pytest.mark.multimodal]
+pytestmark = pytest.mark.model
 
-INKLING = ("thinkingmachines/Inkling", "thinkingmachines/Inkling-Small")
+INKLING = "thinkingmachines/Inkling"
 AUDIO = {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}
-CASES = [(m, k) for m, kinds in MULTIMODAL_MODELS.items() for k in sorted(kinds)]
-IMAGE_MODELS = [m for m, kinds in MULTIMODAL_MODELS.items() if "image" in kinds]
-
-
-@cache
-def _tokenizer(model):
-    try:
-        model_revision(model)
-    except KeyError:
-        if model != "nvidia/NVIDIA-Nemotron-3.5-Super-EA-09112026":
-            raise
-        pytest.skip("this private model is not in the local cache")
-    return load_test_tokenizer(model)
+VIDEO = {"type": "video_url", "video_url": {"url": "https://example.invalid/a.mp4"}}
+IMAGE_MODELS = [m.name for m in MODELS if "image" in MULTIMODAL_MODELS.get(m.name, ())]
+CASES = [(m, k) for m in IMAGE_MODELS for k in sorted(MULTIMODAL_MODELS[m])]
 
 
 def _renderer(model, **config):
     config_class = _config_class_for(MODEL_RENDERER_MAP[model])
-    return create_renderer(_tokenizer(model), config_class(**config))
+    return create_renderer(load_test_tokenizer(model), config_class(**config))
 
 
 def _image(model, name="a"):
@@ -62,6 +54,10 @@ def _text(text):
 
 def _user(*content):
     return {"role": "user", "content": list(content)}
+
+
+def _answer(*content):
+    return {"role": "assistant", "content": list(content)}
 
 
 def _calls(*names):
@@ -132,27 +128,51 @@ def _parts(messages):
 
 
 def _assert_matches_template(model, renderer, messages, **template_kwargs):
+    tokenizer = load_test_tokenizer(model)
+    try:
+        expected = tokenizer.apply_chat_template(
+            messages,
+            tokenize=True,
+            add_generation_prompt=True,
+            return_dict=False,
+            **template_kwargs,
+        )
+    except TemplateError:
+        with pytest.raises(ValueError):
+            renderer.render(messages)
+        return
     rendered = renderer.render(messages, add_generation_prompt=True)
-    tokenizer = _tokenizer(model)
-    expected = tokenizer.apply_chat_template(
-        messages,
-        tokenize=True,
-        add_generation_prompt=True,
-        return_dict=False,
-        **template_kwargs,
-    )
-    if model in INKLING:
+    if model == INKLING:
         # vLLM adds all placeholders after the marker. The template has one.
         pads = ["<|unused_200053|>", "<|unused_200054|>"]
         pads = tokenizer.convert_tokens_to_ids(pads)
         expected = [t for t in expected if t not in pads]
     assert rendered.token_ids == expected
 
-    assert [m.part for m in rendered.media] == _parts(messages)
+    # Some templates leave out the images of a system message.
+    parts = [m.part for m in rendered.media]
+    assert parts in (_parts(messages), _parts(messages[1:]))
     offsets = [m.offset for m in rendered.media]
     assert offsets == sorted(set(offsets))
     assert all(rendered.is_content[i] for i in offsets)
-    images = [i for i, t in enumerate(expected) if t in renderer.mm_token_type_id_map]
+    assert not any(rendered.sampled_mask[i] for i in offsets)
+    for i, message in enumerate(messages):
+        if template_kwargs or message["role"] == "assistant":
+            continue  # the number of an image can share a token with the text
+        text = ""
+        for at, owner in enumerate(rendered.message_indices):
+            if owner == i and rendered.is_content[at]:
+                token = tokenizer.decode([rendered.token_ids[at]])
+                text += " " if at in offsets else token
+        parts = message["content"]
+        if isinstance(parts, list):
+            parts = " ".join(part.get("text") or "" for part in parts)
+        assert re.findall(r"\w+", text) == re.findall(r"\w+", parts)
+    images = [
+        i
+        for i, token in enumerate(expected)
+        if renderer.mm_token_type_id_map.get(token) == 1
+    ]
     assert images == [m.offset for m in rendered.media if m.kind == "image"]
 
 
@@ -164,7 +184,7 @@ def test_matches_the_template(model, kind, case):
 
 
 # Inkling's template leaves out such content. vLLM doesn't.
-@pytest.mark.parametrize("model", [m for m in IMAGE_MODELS if m not in INKLING])
+@pytest.mark.parametrize("model", [m for m in IMAGE_MODELS if m != INKLING])
 @pytest.mark.parametrize("case", _tool_chats(None, None))
 def test_tool_results_match_the_template(model, case):
     messages = _tool_chats(_image(model), _image(model, "b"))[case]
@@ -191,24 +211,22 @@ def test_bridge_continues_the_prompt(model, kind):
     media = [AUDIO, AUDIO] if kind == "audio" else [_image(model), _image(model, "b")]
     prompt = renderer.render([_user(media[0])], add_generation_prompt=True)
     # A short answer. Its content doesn't matter for the images.
-    answer = _tokenizer(model).encode("Yes.", add_special_tokens=False)
+    answer = load_test_tokenizer(model).encode("Yes.", add_special_tokens=False)
     completion = [*answer, renderer.get_stop_token_ids()[0]]
-    if _tokenizer(model).decode(prompt.token_ids).rstrip().endswith("<think>"):
-        end = _tokenizer(model).encode("</think>", add_special_tokens=False)
+    if load_test_tokenizer(model).decode(prompt.token_ids).rstrip().endswith("<think>"):
+        end = load_test_tokenizer(model).encode("</think>", add_special_tokens=False)
         completion = [*end, *completion]
     bridged = renderer.bridge_to_next_turn(
         prompt.token_ids, completion, [_user(media[1], _text("And now?"))]
     )
-    if bridged is None:
-        assert MODEL_RENDERER_MAP[model] == "nemotron-3.5"
-        return
+    assert bridged is not None
     previous = [*prompt.token_ids, *completion]
     assert bridged.token_ids[: len(previous)] == previous
     [new] = bridged.media
     assert (new.kind, new.part) == (kind, media[1])
     assert new.offset >= len(previous)
     if numbered:
-        assert "Picture 2: " in _tokenizer(model).decode(bridged.token_ids)
+        assert "Picture 2: " in load_test_tokenizer(model).decode(bridged.token_ids)
 
 
 @pytest.mark.parametrize("model", IMAGE_MODELS)
@@ -224,27 +242,34 @@ def test_input_image_is_an_image(model, key):
     assert [m.part for m in actual.media] == [part]
 
 
-def test_inkling_audio():
-    rendered = _renderer(INKLING[0]).render([_user(AUDIO)])
+@pytest.mark.parametrize("model", [INKLING])
+def test_inkling_audio(model):
+    rendered = _renderer(model).render([_user(AUDIO)])
     [media] = rendered.media
-    tokens = _tokenizer(INKLING[0]).convert_ids_to_tokens(
+    tokens = load_test_tokenizer(model).convert_ids_to_tokens(
         rendered.token_ids[media.offset : media.offset + 3]
     )
     assert tokens == ["<|content_audio_input|>", "<|audio_end|>", "<|end_message|>"]
 
 
-def test_qwen4_lists_audio_and_video():
-    model = "Qwen/Qwen4-35B-A3B"
+@pytest.mark.parametrize("model", ["Qwen/Qwen4-35B-A3B"])
+def test_qwen4_lists_audio_and_video(model):
     parts = [{"type": k, k: "x"} for k in ("audio_url", "image_url", "video_url")]
-    rendered = _renderer(model).render([_user(*parts)])
+    rendered = _renderer(model).render([_user(*parts)], add_generation_prompt=True)
     assert [(m.kind, m.part) for m in rendered.media] == [
         ("audio", parts[0]),
         ("image", parts[1]),
         ("video", parts[2]),
     ]
     ids = [rendered.token_ids[m.offset] for m in rendered.media]
+    tokenizer = load_test_tokenizer(model)
     pads = [f"<|{k}_pad|>" for k in ("audio", "image", "video")]
-    assert _tokenizer(model).convert_ids_to_tokens(ids) == pads
+    assert tokenizer.convert_ids_to_tokens(ids) == pads
+    parts = [{"type": k, k: "x"} for k in ("audio", "image", "video")]
+    template = tokenizer.apply_chat_template(
+        [_user(*parts)], tokenize=False, add_generation_prompt=True
+    )
+    assert tokenizer.decode(rendered.token_ids) == template
 
 
 class _FakeEngine:
@@ -273,7 +298,7 @@ def test_generate_sends_images_in_prompt_order(model, prebuilt):
     messages = [{"role": "user", "content": "Look."}, _calls("f", "f"), *results]
     renderer = _renderer(model)
     rendered = renderer.render(messages, add_generation_prompt=True)
-    text = _tokenizer(model).decode(rendered.token_ids)
+    text = load_test_tokenizer(model).decode(rendered.token_ids)
     order = sorted((0, 1), key=lambda i: text.index(f"result {i}"))
 
     engine = _FakeEngine()
@@ -293,16 +318,16 @@ def test_generate_sends_images_in_prompt_order(model, prebuilt):
     ]
 
 
-def test_trajectory_step_lists_images():
-    model = "Qwen/Qwen3.5-0.8B"
+@pytest.mark.parametrize("model", ["Qwen/Qwen3.5-0.8B"])
+def test_trajectory_step_lists_images(model):
     messages = [_user(_image(model)), {"role": "assistant", "content": "A page."}]
     renderer = _renderer(model)
     step = build_trajectory_step(renderer, messages[:1], messages[1:])
     assert step["media"] == renderer.render(messages).media != []
 
 
-def test_training_sample_lists_images():
-    model = "Qwen/Qwen3.5-0.8B"
+@pytest.mark.parametrize("model", ["Qwen/Qwen3.5-0.8B"])
+def test_training_sample_lists_images(model):
     messages = _tool_chats(_image(model), _image(model, "b"))["result"]
     messages = [*messages, {"role": "assistant", "content": "A page."}]
     renderer = _renderer(model)
@@ -312,20 +337,75 @@ def test_training_sample_lists_images():
     assert sample.media == rendered.media != []
 
 
-@pytest.mark.parametrize("model", MULTIMODAL_MODELS)
+@pytest.mark.parametrize("model", IMAGE_MODELS)
 def test_is_multimodal(model):
     assert is_multimodal(_renderer(model))
 
 
+@pytest.mark.parametrize("model", IMAGE_MODELS)
+def test_images_in_a_system_message(model):
+    renderer, image = _renderer(model), _image(model)
+    system = {"role": "system", "content": [_text("Reference: "), image]}
+    messages = [system, _user(_image(model, "b"), _text("Same?"))]
+    if "gemma" in model:
+        with pytest.raises(ValueError, match="text parts only"):
+            renderer.render(messages)
+        return
+    _assert_matches_template(model, renderer, messages)
+
+
+@pytest.mark.parametrize("model", IMAGE_MODELS)
+def test_unset_keys_mean_nothing(model):
+    """``Dataset.from_list`` gives every part the keys of all others, as ``None``."""
+    renderer, image = _renderer(model), _image(model)
+    parts = [image, _text("What is this?")]
+    noisy = [{**image, "text": None}, {**parts[1], "image": None, "image_url": None}]
+    for messages in (
+        lambda parts: [_user(*parts)],
+        lambda parts: [_user(_text("Hi")), _calls("f"), _result("f", 0, *parts)],
+    ):
+        rendered, expected = (renderer.render(messages(p)) for p in (noisy, parts))
+        assert rendered.token_ids == expected.token_ids
+        assert [m.offset for m in rendered.media] == [m.offset for m in expected.media]
+
+
+@pytest.mark.parametrize(
+    "model", ["zai-org/GLM-5.3-Flash", "meta-models/Muse-Glimmer-30B"]
+)
+@pytest.mark.parametrize("prebuilt", [False, True])
+def test_other_media_are_refused(model, prebuilt):
+    """Also if the prompt exists already, and before anything is sent."""
+    renderer = _renderer(model)
+    messages = (
+        [_user(VIDEO)],
+        [_user(AUDIO)],
+        [_user(_text("Hi")), _answer(_image(model))],
+    )
+    for chat in messages:
+        request = generate(
+            client=None,
+            renderer=renderer,
+            messages=chat,
+            model=model,
+            prompt_ids=[1, 2] if prebuilt else None,
+        )
+        with pytest.raises(NotImplementedError, match="does not support"):
+            asyncio.run(request)
+    for part in (VIDEO, AUDIO):
+        with pytest.raises(NotImplementedError, match="does not support"):
+            renderer.bridge_to_next_turn([1], [2], [_user(part)])
+    assert renderer.bridge_to_next_turn([1], [2], [_answer(_image(model))]) is None
+
+
 def test_the_type_of_a_part_decides():
     """``Dataset.from_list`` adds the keys of the other parts, set to ``None``."""
-    assert _is_image_part({"type": "image", "image": "a.png"})
-    assert _is_image_part({"type": "image_url", "image_url": {"url": "a.png"}})
-    assert _is_image_part({"image": "a.png"})
-    assert _is_video_part({"type": "video_url", "video_url": {"url": "a.mp4"}})
+    assert is_image_part({"type": "image", "image": "a.png"})
+    assert is_image_part({"type": "image_url", "image_url": {"url": "a.png"}})
+    assert is_image_part({"image": "a.png"})
+    assert is_video_part({"type": "video_url", "video_url": {"url": "a.mp4"}})
     for part in (
         {"type": "text", "text": "hi", "image_url": None, "video_url": None},
         {"image": None, "image_url": None, "video_url": None},
     ):
-        assert not _is_image_part(part)
-        assert not _is_video_part(part)
+        assert not is_image_part(part)
+        assert not is_video_part(part)

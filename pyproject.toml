@@ -27,7 +27,7 @@ dependencies = [
     # release through 0.5.12.post1 hard-pins ``openai-harmony==0.0.4``, so a
     # higher floor makes ``renderers`` uninstallable alongside SGLang. The
     # GptOssRenderer renders byte-identically on 0.0.4 (verified token-for-token
-    # against 0.0.8) and the Harmony cells in ``tests/test_parity.py`` pass,
+    # against 0.0.8) and ``tests/test_conversations.py`` passes for gpt-oss,
     # so the older harmony is safe.
     "openai-harmony>=0.0.4",
     # ``BaseRendererConfig`` inherits from ``pydantic_config.BaseConfig`` so
@@ -102,6 +102,7 @@ dev = [
     "pre-commit",
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",
+    "pytest-xdist>=3.6.0",
     "ruff",
     "ty>=0.0.1a29,<0.0.22",
     # Optional for consumers, but required by the tokenizer and parity tests.
@@ -143,7 +144,7 @@ invalid-return-type = "warn"
 invalid-assignment = "warn"
 
 [tool.pytest.ini_options]
+addopts = "--dist loadgroup"  # with -n, a model's tests share a process
 markers = [
     "model: requires real tokenizer or processor assets at pinned revisions",
-    "multimodal: renders images, audio or videos",
 ]

@@ -40,10 +40,7 @@ from renderers.base import (
 )
 from renderers.configs import Qwen35RendererConfig
 from renderers.parsing import parse_qwen35
-from renderers.qwen3_vl import (
-    _is_image_part,
-    _is_video_part,
-)
+from renderers.media import is_image_part, is_video_part
 from renderers.stream import TokenRenderer, TokenStream
 
 # ---------------------------------------------------------------------------
@@ -189,7 +186,7 @@ class Qwen35Renderer(TokenRenderer):
         if not isinstance(content, list):
             return False
         return any(
-            isinstance(item, dict) and (_is_image_part(item) or _is_video_part(item))
+            isinstance(item, dict) and (is_image_part(item) or is_video_part(item))
             for item in content
         )
 
@@ -242,9 +239,9 @@ class Qwen35Renderer(TokenRenderer):
         """
         parts: list[Any] = [""]  # text and media, starting and ending with text
         for item in self._iter_content_parts(content):
-            if isinstance(item, dict) and _is_image_part(item):
+            if isinstance(item, dict) and is_image_part(item):
                 parts += [item, ""]
-            elif isinstance(item, dict) and _is_video_part(item):
+            elif isinstance(item, dict) and is_video_part(item):
                 raise NotImplementedError(
                     f"Video parts are not yet supported by {type(self).__name__}."
                 )
@@ -294,7 +291,7 @@ class Qwen35Renderer(TokenRenderer):
                 if isinstance(item, str):
                     parts.append(item)
                 elif isinstance(item, dict):
-                    if _is_image_part(item) or _is_video_part(item):
+                    if is_image_part(item) or is_video_part(item):
                         continue
                     if "text" in item:
                         parts.append(item["text"])

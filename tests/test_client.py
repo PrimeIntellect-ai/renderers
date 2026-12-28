@@ -1,8 +1,9 @@
 import asyncio
-import itertools
 import base64
 import copy
+import itertools
 import json
+import math
 
 import httpx
 import numpy as np
@@ -27,10 +28,11 @@ from renderers.client import (
     OverlongPromptError,
     _content_part,
     _has_media,
-    _resolve_max_prompt_len,
+    _max_prompt_len_cache,
     _parse_compact_logprobs,
     _parse_completion_top_logprobs,
     _parse_replayed_support,
+    _resolve_max_prompt_len,
     generate,
     parse_generate_response,
 )
@@ -241,8 +243,6 @@ def test_parse_generate_response_preserves_multiple_compact_choices(separators):
 def test_top_logprobs_head_is_independent_of_sampled_action(
     sampled, probabilities, expected_ids, compact
 ):
-    import math
-
     order = [sampled, *[i for i in probabilities if i != sampled]][:4]
     entry = {
         "token": f"token_id:{sampled}",
@@ -268,8 +268,6 @@ def test_top_logprobs_head_is_independent_of_sampled_action(
 @pytest.mark.parametrize("packed", [False, True])
 @pytest.mark.parametrize("error", [None, "missing", "mass", "mask"])
 def test_top_logprobs_preserve_complete_replay_support(packed, error):
-    import math
-
     probabilities = {1: 0.6, 2: 0.2, 3: 0.2}
     if error == "mass":
         probabilities[1] = 0.5
@@ -408,15 +406,15 @@ class _FakeClient:
         )
 
 
-def _run_generate(client, renderer=None):
+def _run_generate(client, renderer=None, **kwargs):
+    kwargs = {
+        "messages": [{"role": "user", "content": "hi"}],
+        "model": "test-model",
+        "tools": [{"type": "function", "function": {"name": "echo"}}],
+        **kwargs,
+    }
     return asyncio.run(
-        generate(
-            client=client,
-            renderer=renderer or _FakeRenderer(),
-            messages=[{"role": "user", "content": "hi"}],
-            model="test-model",
-            tools=[{"type": "function", "function": {"name": "echo"}}],
-        )
+        generate(client=client, renderer=renderer or _FakeRenderer(), **kwargs)
     )
 
 
@@ -466,16 +464,8 @@ def test_generate_builds_request_body_and_parses_response(
     if head_size is not None and transport == "compact":
         client.choice = _compact_choice(client.choice)
 
-    result = asyncio.run(
-        generate(
-            client=client,
-            renderer=renderer,
-            messages=[{"role": "user", "content": "hi"}],
-            model="test-model",
-            tools=[{"type": "function", "function": {"name": "echo"}}],
-            sampling_params=sampling_params,
-            cache_salt="ckpt-42",
-        )
+    result = _run_generate(
+        client, renderer, sampling_params=sampling_params, cache_salt="ckpt-42"
     )
 
     # The client must plumb `tools` through to parse_response so XML-style
@@ -576,16 +566,9 @@ _IMAGE_MESSAGES = [
 @pytest.mark.parametrize("prompt_ids", [None, [1, 2, 3]])
 def test_generate_sends_raw_images(prompt_ids):
     client = _FakeClient()
-    result = asyncio.run(
-        generate(
-            client=client,
-            renderer=_ImageRenderer(),
-            messages=_IMAGE_MESSAGES,
-            model="test-model",
-            prompt_ids=prompt_ids,
-        )
+    result = _run_generate(
+        client, _ImageRenderer(), messages=_IMAGE_MESSAGES, prompt_ids=prompt_ids
     )
-
     body = client.calls[0]["body"]
     assert body["token_ids"] == [1, 2, 3]
     assert body["content_parts"] == [{"type": "image_url", "url": _IMAGE_URL}]
@@ -598,14 +581,7 @@ def test_generate_sends_raw_images(prompt_ids):
 def test_generate_refuses_images_for_a_text_model():
     client = _FakeClient()
     with pytest.raises(NotImplementedError, match="_FakeRenderer does not support"):
-        asyncio.run(
-            generate(
-                client=client,
-                renderer=_FakeRenderer(),
-                messages=_IMAGE_MESSAGES,
-                model="test-model",
-            )
-        )
+        _run_generate(client, messages=_IMAGE_MESSAGES)
     assert client.calls == []
 
 
@@ -615,38 +591,23 @@ def test_empty_media_keys_are_not_media():
     assert _has_media([{"role": "user", "content": [{"image": "a.png", "text": None}]}])
 
 
-def test_generate_refuses_a_long_prompt_with_images():
-    with pytest.raises(OverlongPromptError):
-        asyncio.run(
-            generate(
-                client=_FakeClient(),
-                renderer=_ImageRenderer(),
-                messages=_IMAGE_MESSAGES,
-                model="test-model",
-                max_prompt_len=2,
-            )
-        )
+_URL = "https://a.invalid/b"
 
 
 @pytest.mark.parametrize(
     ("kind", "part"),
     [
-        ("image", {"type": "image", "image": "https://a.invalid/b"}),
-        ("image", {"type": "image_url", "image_url": {"url": "https://a.invalid/b"}}),
-        ("image", {"type": "input_image", "image_url": "https://a.invalid/b"}),
-        (
-            "image",
-            {"type": "input_image", "input_image": {"url": "https://a.invalid/b"}},
-        ),
-        ("audio", {"type": "audio_url", "audio_url": {"url": "https://a.invalid/b"}}),
-        ("video", {"type": "video", "url": "https://a.invalid/b"}),
+        ("image", {"type": "image", "image": _URL}),
+        ("image", {"type": "image_url", "image_url": {"url": _URL}}),
+        ("image", {"type": "input_image", "image_url": _URL}),
+        ("image", {"type": "input_image", "input_image": {"url": _URL}}),
+        ("audio", {"type": "audio_url", "audio_url": {"url": _URL}}),
+        ("video", {"type": "video", "url": _URL}),
     ],
 )
 def test_content_part_of_every_spelling(kind, part):
-    assert _content_part(MediaPlaceholder(kind, 0, part)) == {
-        "type": f"{kind}_url",
-        "url": "https://a.invalid/b",
-    }
+    expected = {"type": f"{kind}_url", "url": _URL}
+    assert _content_part(MediaPlaceholder(kind, 0, part)) == expected
 
 
 def test_content_part_with_audio_data():
@@ -662,45 +623,49 @@ def test_content_part_needs_a_url():
         _content_part(MediaPlaceholder("image", 0, {"type": "image", "image": b"png"}))
 
 
-def test_generate_rejects_missing_completion_logprobs_before_parsing():
-    client = _FakeClient()
+def test_missing_logprobs_are_rejected_before_parsing():
+    client, renderer = _FakeClient(), _FakeRenderer()
     client.choice.pop("logprobs")
-    renderer = _FakeRenderer()
-
     with pytest.raises(
-        MalformedGenerateResponseError,
-        match=r"choice\.logprobs must be an object",
+        MalformedGenerateResponseError, match=r"choice\.logprobs must be an object"
     ):
         _run_generate(client, renderer)
-
     assert not hasattr(renderer, "_last_parse_tools")
 
 
+_NOT_A_NUMBER = r"content\[0\]\.logprob must be a number"
+_NOT_FINITE = r"content\[0\]\.logprob must be finite"
+_OTHER_TOKEN = r"content\[0\]\.token must be 'token_id:7'"
+
+
 @pytest.mark.parametrize(
-    "entry",
+    ("entry", "error"),
     [
-        {"token": "token_id:7"},
-        {"token": "token_id:7", "logprob": None},
-        {"token": "token_id:7", "logprob": "-0.1"},
-        {"token": "token_id:7", "logprob": True},
+        ({"token": "token_id:7"}, _NOT_A_NUMBER),
+        ({"token": "token_id:7", "logprob": None}, _NOT_A_NUMBER),
+        ({"token": "token_id:7", "logprob": "-0.1"}, _NOT_A_NUMBER),
+        ({"token": "token_id:7", "logprob": True}, _NOT_A_NUMBER),
+        ({"token": "token_id:7", "logprob": float("nan")}, _NOT_FINITE),
+        ({"token": "token_id:7", "logprob": float("inf")}, _NOT_FINITE),
+        ({"token": "token_id:7", "logprob": float("-inf")}, _NOT_FINITE),
+        ({"token": "token_id:7", "logprob": -9999.0}, "not contain sampling evidence"),
+        ({"token": "token_id:8", "logprob": -0.1}, _OTHER_TOKEN),
+        *[
+            ({"token": "token_id:7", "token_id": other, "logprob": -0.1}, _OTHER_TOKEN)
+            for other in (8, True, -1, "7", None)
+        ],
     ],
-    ids=["missing", "null", "string", "boolean"],
 )
-def test_generate_rejects_non_numeric_completion_logprobs(entry):
+def test_malformed_logprobs_are_rejected(entry, error):
     client = _FakeClient()
     client.choice["logprobs"]["content"][0] = entry
-
-    with pytest.raises(
-        MalformedGenerateResponseError,
-        match=r"content\[0\]\.logprob must be a number",
-    ):
+    with pytest.raises(MalformedGenerateResponseError, match=error):
         _run_generate(client)
 
 
-def test_generate_rejects_completion_logprob_count_mismatch():
+def test_every_token_needs_a_logprob():
     client = _FakeClient()
-    client.choice["logprobs"]["content"] = [{"token": "token_id:7", "logprob": -0.1}]
-
+    del client.choice["logprobs"]["content"][1]
     with pytest.raises(
         MalformedGenerateResponseError,
         match=r"completion token count \(2\) does not match logprob count \(1\)",
@@ -708,349 +673,126 @@ def test_generate_rejects_completion_logprob_count_mismatch():
         _run_generate(client)
 
 
-@pytest.mark.parametrize("logprob", [float("nan"), float("inf"), float("-inf")])
-def test_generate_rejects_non_finite_completion_logprobs(logprob):
-    client = _FakeClient()
-    client.choice["logprobs"]["content"][0]["logprob"] = logprob
-
-    with pytest.raises(
-        MalformedGenerateResponseError,
-        match=r"content\[0\]\.logprob must be finite",
-    ):
-        _run_generate(client)
-
-
-def test_generate_rejects_vllm_missing_logprob_sentinel():
-    client = _FakeClient()
-    client.choice["logprobs"]["content"][0]["logprob"] = -9999.0
-
-    with pytest.raises(
-        MalformedGenerateResponseError,
-        match=r"does not contain sampling evidence",
-    ):
-        _run_generate(client)
-
-
-@pytest.mark.parametrize(
-    "identity",
-    [
-        {"token": "token_id:8"},
-        {"token_id": 8},
-        {"token_id": True},
-        {"token_id": -1},
-        {"token_id": "7"},
-        {"token_id": None},
-    ],
-)
-def test_generate_rejects_logprob_token_id_mismatch(identity):
-    client = _FakeClient()
-    client.choice["logprobs"]["content"][0].update(identity)
-
-    with pytest.raises(
-        MalformedGenerateResponseError,
-        match=r"content\[0\]\.token must be 'token_id:7'",
-    ):
-        _run_generate(client)
-
-
-def test_generate_preserves_zero_completion_logprob():
+def test_a_logprob_may_be_zero():
     client = _FakeClient()
     client.choice["logprobs"]["content"][0]["logprob"] = 0.0
-
     result = _run_generate(client)
-
     assert result["completion_logprobs"] == pytest.approx([0.0, -0.2])
 
 
-def test_generate_reads_packed_completion_logprobs():
+@pytest.mark.parametrize(
+    ("last", "error"), [(0.0, None), (-9999.0, "missing"), (np.inf, "non-finite")]
+)
+def test_packed_completion_logprobs(last, error):
     client = _FakeClient()
     client.choice.pop("logprobs")
-    values = np.array([-0.1, 0.0], dtype=np.float32)
+    values = np.array([-0.1, last], dtype=np.float32)
     client.choice["completion_logprobs"] = {
         "data": base64.b64encode(values.tobytes()).decode(),
         "shape": [2],
         "dtype": "float32",
     }
-
-    result = _run_generate(client)
-
-    assert result["completion_logprobs"].dtype == np.float32
-    assert result["completion_logprobs"].tolist() == values.tolist()
-
-    client.choice["completion_logprobs"]["data"] = base64.b64encode(
-        np.array([-0.1, -9999.0], dtype=np.float32).tobytes()
-    ).decode()
-    with pytest.raises(MalformedGenerateResponseError, match="missing"):
-        _run_generate(client)
-
-    client.choice["completion_logprobs"]["data"] = base64.b64encode(
-        np.array([-0.1, np.inf], dtype=np.float32).tobytes()
-    ).decode()
-    with pytest.raises(MalformedGenerateResponseError, match="non-finite"):
-        _run_generate(client)
+    if error:
+        with pytest.raises(MalformedGenerateResponseError, match=error):
+            _run_generate(client)
+        return
+    logprobs = _run_generate(client)["completion_logprobs"]
+    assert logprobs.dtype == np.float32
+    assert logprobs.tolist() == values.tolist()
 
 
-class _MalformedToolRenderer(_FakeRenderer):
-    """Returns only a malformed tool-call attempt — finish_reason must stay "stop"."""
+class _ParsedRenderer(_FakeRenderer):
+    """Every completion parses to ``response``."""
 
-    def parse_response(
-        self, completion_ids: list[int], *, tools=None, prompt_ids=None
-    ) -> ParsedResponse:
-        return ParsedResponse(
-            content="",
-            reasoning_content=None,
-            tool_calls=[
-                ParsedToolCall(
-                    raw='{"name": "echo", broken',
-                    status=ToolCallParseStatus.INVALID_JSON,
-                )
-            ],
-        )
+    def __init__(self, **response):
+        self.response = ParsedResponse(**response)
+
+    def parse_response(self, completion_ids, *, tools=None, prompt_ids=None):
+        assert (prompt_ids, completion_ids) == ([1, 2, 3], [7, 8])
+        return self.response
 
 
-def test_generate_does_not_promote_finish_reason_for_malformed_tool_calls():
-    """A malformed tool-call attempt must NOT promote finish_reason to
-    "tool_calls" — only well-formed (status=OK) calls qualify. The
-    malformed attempt is still preserved in ``tool_calls`` for verifier
-    inspection, but the agent loop should not treat the turn as a
-    successful tool invocation.
-    """
-    client = _FakeClient()
-    result = asyncio.run(
-        generate(
-            client=client,
-            renderer=_MalformedToolRenderer(),
-            messages=[{"role": "user", "content": "hi"}],
-            model="test-model",
-            tools=[{"type": "function", "function": {"name": "echo"}}],
-        )
+def test_a_malformed_tool_call_does_not_change_the_finish_reason():
+    """It is still returned, but the agent must not take the turn for a tool call."""
+    call = ParsedToolCall(raw="{", status=ToolCallParseStatus.INVALID_JSON)
+    result = _run_generate(
+        _FakeClient(), _ParsedRenderer(content="", tool_calls=[call])
     )
     assert result["finish_reason"] == "stop"
-    assert len(result["tool_calls"]) == 1
-    assert result["tool_calls"][0].status == ToolCallParseStatus.INVALID_JSON
-
-
-class _NoRenderRenderer(_FakeRenderer):
-    def render(self, messages, *, tools=None, add_generation_prompt=False):
-        raise AssertionError("prebuilt prompt ids should skip render")
-
-    def render_ids(self, messages, *, tools=None, add_generation_prompt=False):
-        raise AssertionError("prebuilt prompt ids should skip render_ids")
-
-
-def test_generate_uses_prebuilt_prompt_ids_without_rendering():
-    client = _FakeClient()
-
-    result = asyncio.run(
-        generate(
-            client=client,
-            renderer=_NoRenderRenderer(),
-            messages=[{"role": "user", "content": "hi"}],
-            model="test-model",
-            prompt_ids=[11, 12, 13],
-        )
-    )
-
-    assert client.calls[0]["body"]["token_ids"] == [11, 12, 13]
-    assert result["prompt_ids"] == [11, 12, 13]
-    # Pre-built prompt without explicit attribution → ``None`` carried
-    # through. Consumers fall back to whatever attribution-free path
-    # they have (e.g. uniform completion mask).
-    assert result["prompt_attribution"] is None
-
-
-def test_generate_threads_prompt_attribution_through_prebuilt_prompt_path():
-    """When the caller passes both ``prompt_ids`` and ``prompt_attribution``
-    (the multi-turn bridge path in verifiers), ``generate`` must thread
-    the attribution through to the result dict unchanged — no re-rendering,
-    no per-token reshuffling. Lets downstream consumers carry the
-    renderer's body/scaffold cut into the trajectory step without an
-    extra render pass."""
-    client = _FakeClient()
-    # Caller-supplied attribution; mirrors what
-    # ``RendererClient._get_incremental_prompt_ids`` returns from the
-    # bridge_to_next_turn output.
-    supplied = RenderedTokens(
-        token_ids=[11, 12, 13],
-        message_indices=[-1, 0, 0],
-        sampled_mask=[False, False, False],
-        is_content=[False, True, True],
-        message_roles=["tool"],
-    )
-
-    result = asyncio.run(
-        generate(
-            client=client,
-            renderer=_NoRenderRenderer(),
-            messages=[{"role": "user", "content": "hi"}],
-            model="test-model",
-            prompt_ids=[11, 12, 13],
-            prompt_attribution=supplied,
-        )
-    )
-
-    # Exact passthrough — same object, no copy / no transform.
-    assert result["prompt_attribution"] is supplied
-
-
-# ---------------------------------------------------------------------------
-# Prompt overflow handling.
-# ---------------------------------------------------------------------------
-
-
-class _LongRenderer(_FakeRenderer):
-    """Renders a 10-token prompt regardless of input — enough to overflow a
-    small ``max_prompt_len``."""
-
-    def render(self, messages, *, tools=None, add_generation_prompt=False):
-        from renderers.base import RenderedTokens
-
-        return RenderedTokens(token_ids=list(range(10)))
-
-
-def test_generate_raises_overlong_prompt_when_explicit_cap_exceeded():
-    """Pre-flight overflow check: when an explicit ``max_prompt_len`` is set
-    and the rendered prompt is longer, ``generate`` raises
-    ``OverlongPromptError`` without dispatching the request to the engine."""
-    from renderers.client import OverlongPromptError
-
-    client = _FakeClient()
-    renderer = _LongRenderer()
-
-    with pytest.raises(OverlongPromptError) as excinfo:
-        asyncio.run(
-            generate(
-                client=client,
-                renderer=renderer,
-                messages=[{"role": "user", "content": "hi"}],
-                model="test-model",
-                max_prompt_len=4,
-            )
-        )
-
-    assert excinfo.value.prompt_len == 10
-    assert excinfo.value.max_prompt_len == 4
-    assert client.calls == [], "request must not be dispatched on pre-flight fail"
-
-
-def test_generate_allows_prompt_at_max_prompt_len():
-    """A prompt exactly equal to ``max_prompt_len`` is allowed (the check is
-    strict ``>``); only longer prompts trip the pre-flight."""
-    client = _FakeClient()
-    renderer = _LongRenderer()
-
-    result = asyncio.run(
-        generate(
-            client=client,
-            renderer=renderer,
-            messages=[{"role": "user", "content": "hi"}],
-            model="test-model",
-            max_prompt_len=10,
-        )
-    )
-
-    assert len(client.calls) == 1
-    assert result["prompt_ids"] == list(range(10))
-
-
-def test_generate_auto_discovers_max_prompt_len_from_models_endpoint():
-    """When ``max_prompt_len`` is ``None`` (default), ``generate`` discovers
-    the cap via ``GET /v1/models`` and reads ``ModelCard.max_model_len``.
-    The result is cached per ``(base_url, model)`` so subsequent calls
-    don't re-query."""
-    from renderers.client import OverlongPromptError, _max_prompt_len_cache
-
-    class _ClientWithModels(_FakeClient):
-        def __init__(self):
-            super().__init__()
-            self.base_url = "http://disco-host:8000/v1"
-            self.models_calls = 0
-
-        async def get(self, path, *, cast_to):
-            self.models_calls += 1
-            assert path == "/models"
-            return {
-                "object": "list",
-                "data": [
-                    {"id": "test-model", "max_model_len": 4},
-                    {"id": "other", "max_model_len": 999},
-                ],
-            }
-
-    # Clear cache so this test isn't affected by earlier ones.
-    _max_prompt_len_cache.clear()
-
-    client = _ClientWithModels()
-    renderer = _LongRenderer()
-
-    with pytest.raises(OverlongPromptError) as excinfo:
-        asyncio.run(
-            generate(
-                client=client,
-                renderer=renderer,
-                messages=[{"role": "user", "content": "hi"}],
-                model="test-model",
-            )
-        )
-
-    assert excinfo.value.max_prompt_len == 4
-    assert excinfo.value.prompt_len == 10
-    assert client.models_calls == 1, "lookup must hit /models once"
-    assert client.calls == [], "pre-flight must short-circuit the request"
-
-
-def test_generate_caches_max_prompt_len_lookup_failure():
-    """When ``GET /v1/models`` fails (e.g. mock client without ``.get``),
-    the lookup result is cached as ``None`` and the pre-flight quietly
-    disables — the request still goes through, callers fall back to
-    whatever reactive overflow handling they have."""
-    from renderers.client import _max_prompt_len_cache
-
-    # _FakeClient has no .get method → AttributeError → cached None.
-    _max_prompt_len_cache.clear()
-    client = _FakeClient()
-    client.base_url = "http://no-models:8000/v1"
-
-    result = asyncio.run(
-        generate(
-            client=client,
-            renderer=_LongRenderer(),
-            messages=[{"role": "user", "content": "hi"}],
-            model="test-model",
-        )
-    )
-
-    # Request was dispatched (no pre-flight rejection) and round-tripped.
-    assert len(client.calls) == 1
-    assert result["prompt_ids"] == list(range(10))
-    assert _max_prompt_len_cache[("http://no-models:8000/v1", "test-model")] is None
+    assert result["tool_calls"] == [call]
 
 
 @pytest.mark.parametrize(
     "finish,reasoning_complete", [("stop", False), ("length", True), ("stop", None)]
 )
-def test_generate_forwards_reasoning_state_without_classifying_acceptance(
-    finish,
-    reasoning_complete,
-):
-    class ContextRenderer(_FakeRenderer):
-        def parse_response(self, completion_ids, *, tools=None, prompt_ids=None):
-            assert prompt_ids == [1, 2, 3]
-            assert completion_ids == [7, 8]
-            return ParsedResponse(
-                content="",
-                reasoning_content="reasoning",
-                reasoning_complete=reasoning_complete,
-            )
-
+def test_the_reasoning_state_is_passed_on(finish, reasoning_complete):
     client = _FakeClient()
     client.choice["finish_reason"] = finish
-    result = _run_generate(client, ContextRenderer())
+    renderer = _ParsedRenderer(
+        content="", reasoning_content="r", reasoning_complete=reasoning_complete
+    )
+    result = _run_generate(client, renderer)
     assert result["reasoning_complete"] is reasoning_complete
     assert result["finish_reason"] == finish
     assert result["completion_ids"] == [7, 8]
     assert result["completion_logprobs"] == pytest.approx([-0.1, -0.2])
     assert result["content"] == ""
+
+
+@pytest.mark.parametrize("attribution", [None, RenderedTokens(token_ids=[11, 12])])
+def test_a_given_prompt_is_not_rendered(attribution):
+    """``prompt_attribution`` comes from the bridge, and is returned as it is."""
+
+    class Renderer(_FakeRenderer):
+        def render(self, *args, **kwargs):
+            raise AssertionError("There is a prompt already")
+
+        render_ids = render
+
+    client = _FakeClient()
+    result = _run_generate(
+        client, Renderer(), prompt_ids=[11, 12], prompt_attribution=attribution
+    )
+    assert client.calls[0]["body"]["token_ids"] == [11, 12]
+    assert result["prompt_ids"] == [11, 12]
+    assert result["prompt_attribution"] is attribution
+
+
+@pytest.mark.parametrize("images", [False, True])
+def test_a_prompt_that_is_too_long_is_not_sent(images):
+    client = _FakeClient()
+    kwargs = {"messages": _IMAGE_MESSAGES} if images else {}
+    renderer = _ImageRenderer() if images else _FakeRenderer()
+    with pytest.raises(OverlongPromptError) as error:
+        _run_generate(client, renderer, max_prompt_len=2, **kwargs)
+    assert (error.value.prompt_len, error.value.max_prompt_len) == (3, 2)
+    assert client.calls == []
+
+    _run_generate(client, renderer, max_prompt_len=3, **kwargs)
+    assert len(client.calls) == 1
+
+
+def test_the_engine_knows_the_longest_prompt():
+    class Client(_FakeClient):
+        async def get(self, path, *, cast_to):
+            assert path == "/models"
+            cards = {"other": 999, "test-model": 2}
+            return {"data": [{"id": m, "max_model_len": n} for m, n in cards.items()]}
+
+    client = Client()
+    client.base_url = "http://knows-the-limit:8000/v1"
+    with pytest.raises(OverlongPromptError) as error:
+        _run_generate(client)
+    assert (error.value.prompt_len, error.value.max_prompt_len) == (3, 2)
+    assert client.calls == []
+
+
+def test_an_engine_without_models_has_no_limit():
+    client = _FakeClient()
+    client.base_url = "http://no-models:8000/v1"
+    _run_generate(client)
+    assert len(client.calls) == 1
+    assert _max_prompt_len_cache[(client.base_url, "test-model")] is None
 
 
 class _ModelsClient:

@@ -1,157 +1,24 @@
-"""Inkling 2 attribution and completion round-trip regressions."""
+"""Inkling 2: broken completions, and what the bridge can't prove.
+
+See also ``test_inkling_reference.py``.
+"""
 
 import pytest
 from pydantic import ValidationError
 
-from renderers import Inkling2RendererConfig, build_training_sample, create_renderer
+from renderers import Inkling2RendererConfig, create_renderer
 from renderers.base import ToolCallParseStatus
 from tests.model_assets import load_test_tokenizer
 
 pytestmark = pytest.mark.model
 
-_MODELS = ("thinkingmachines/Inkling-2-Small", "thinkingmachines/Inkling-2-Mini")
 _USER = {"role": "user", "content": "Find the result."}
 _STOP = "<|content_model_end_sampling|>"
 
 
-@pytest.fixture(scope="module", params=_MODELS)
-def tokenizer(request):
-    return load_test_tokenizer(request.param)
-
-
-@pytest.mark.parametrize(
-    "assistant",
-    [
-        {"content": "The answer"},
-        {"content": [{"type": "text", "text": "One"}, {"type": "text", "text": "Two"}]},
-        {"content": None},
-        {"content": "The answer", "reasoning_content": "Reasoning"},
-        {
-            "content": None,
-            "tool_calls": [{"function": {"name": "search", "arguments": {"q": "x"}}}],
-        },
-    ],
-    ids=["text", "text-parts", "null", "reasoning", "tool"],
-)
-def test_sampled_mask_matches_completion(tokenizer, assistant):
-    renderer = create_renderer(tokenizer)
-    messages = [_USER, {"role": "assistant", **assistant}]
-    prompt = renderer.render_ids([_USER], add_generation_prompt=True)
-    rendered = renderer.render(messages)
-
-    assert rendered.token_ids == renderer.render_ids(messages)
-    assert rendered.token_ids[: len(prompt)] == prompt
-    assert rendered.sampled_mask == [False] * len(prompt) + [True] * (
-        len(rendered.token_ids) - len(prompt)
-    )
-    assert rendered.is_content[len(prompt) :] == rendered.sampled_mask[len(prompt) :]
-    assert rendered.token_ids[-1] == tokenizer.convert_tokens_to_ids(_STOP)
-
-
-def test_tool_content_loss_and_scaffold_attribution(tokenizer):
-    renderer = create_renderer(tokenizer)
-    messages = [
-        {"role": "system", "content": "System one"},
-        {"role": "system", "content": "System two"},
-        _USER,
-        {
-            "role": "assistant",
-            "tool_calls": [
-                {"id": "1", "function": {"name": "search", "arguments": "{}"}}
-            ],
-        },
-        {
-            "role": "tool",
-            "tool_call_id": "1",
-            "content": [
-                {"type": "text", "text": "Result one. "},
-                {"type": "text", "text": "Result two."},
-            ],
-        },
-        {"role": "assistant", "content": "Done"},
-    ]
-    rendered = renderer.render(messages)
-    sample = build_training_sample(renderer, messages, content_sft_roles={"tool"})
-
-    def content(index, mask):
-        return tokenizer.decode(
-            [
-                token
-                for token, owner, keep in zip(
-                    rendered.token_ids, rendered.message_indices, mask
-                )
-                if owner == index and keep
-            ],
-            skip_special_tokens=False,
-        )
-
-    assert rendered.token_ids == renderer.render_ids(messages) == sample.token_ids
-    assert content(0, rendered.is_content) == "System one"
-    assert content(1, rendered.is_content) == "System two"
-    assert content(4, sample.loss_mask) == "Result one. Result two."
-    assert "Thinking effort level" in tokenizer.decode(
-        [
-            token
-            for token, owner in zip(rendered.token_ids, rendered.message_indices)
-            if owner == -1
-        ]
-    )
-
-
-@pytest.mark.parametrize(
-    ("assistant", "tail"),
-    [
-        ({"content": "The answer"}, [{"role": "user", "content": "And then?"}]),
-        (
-            {"content": "The answer", "reasoning_content": "Reasoning"},
-            [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "One"},
-                        {"type": "text", "text": "Two"},
-                    ],
-                }
-            ],
-        ),
-        (
-            {
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": "call_0",
-                        "function": {"name": "search", "arguments": {"q": "x"}},
-                    }
-                ],
-            },
-            [
-                {
-                    "role": "tool",
-                    "name": "search",
-                    "tool_call_id": "call_0",
-                    "content": "Result",
-                },
-                {"role": "user", "content": "Go on"},
-            ],
-        ),
-    ],
-    ids=["text", "reasoning", "tool"],
-)
-def test_bridge_matches_full_render(tokenizer, assistant, tail):
-    renderer = create_renderer(tokenizer)
-    history = [_USER, {"role": "assistant", **assistant}]
-    prompt = renderer.render_ids([_USER], add_generation_prompt=True)
-    completion = renderer.render_ids(history)[len(prompt) :]
-    bridged = renderer.bridge_to_next_turn(prompt, completion, tail)
-    full = renderer.render(history + tail, add_generation_prompt=True)
-    prior = len(prompt) + len(completion)
-
-    assert bridged.token_ids == full.token_ids
-    assert bridged.message_indices == [-1] * prior + [
-        index - len(history) for index in full.message_indices[prior:]
-    ]
-    assert bridged.is_content == [False] * prior + full.is_content[prior:]
-    assert not any(bridged.sampled_mask)
+@pytest.fixture(scope="module")
+def tokenizer():
+    return load_test_tokenizer("thinkingmachines/Inkling-2-Mini")
 
 
 def test_bridge_keeps_sampled_tokens_and_declines_unprovable_extensions(tokenizer):
@@ -183,42 +50,6 @@ def test_bridge_keeps_sampled_tokens_and_declines_unprovable_extensions(tokenize
     assert renderer.bridge_to_next_turn(prompt, completion, [assistant]) is None
     assert renderer.bridge_to_next_turn([], completion, [tool]) is None
     assert renderer.bridge_to_next_turn(prompt, completion, []) is None
-
-
-def test_reasoning_and_tool_calls(tokenizer):
-    renderer = create_renderer(tokenizer)
-    text = (
-        "<|message_model|><|content_thinking|> Thinking. <|end_message|>"
-        "<|message_model|><|content_text|>Answer.<|end_message|>"
-        '<|message_model|>search<|content_invoke_tool_json|>{"args":{"q":"x"}}'
-        "<|end_message|>"
-        "<|message_model|><|content_invoke_tool_text|>raw fallback<|end_message|>"
-    )
-    ids = tokenizer.encode(text + _STOP, add_special_tokens=False)
-    parsed = renderer.parse_response(ids)
-
-    assert parsed.reasoning_content == " Thinking. "
-    assert parsed.content == "Answer.raw fallback"
-    assert parsed.reasoning_complete is True
-    assert [(call.name, call.arguments, call.status) for call in parsed.tool_calls] == [
-        ("search", {"q": "x"}, ToolCallParseStatus.OK)
-    ]
-    prefix = "<|message_model|><|content_thinking|> unfinished"
-    partial = renderer.parse_response(
-        tokenizer.encode(prefix, add_special_tokens=False)
-    )
-    assert partial.reasoning_content == " unfinished"
-    assert partial.reasoning_complete is False
-    assert partial.content == ""
-
-
-@pytest.mark.parametrize("key", ["reasoning_content", "thinking", "reasoning"])
-def test_reasoning_keys_match_template(tokenizer, key):
-    messages = [_USER, {"role": "assistant", "content": "Answer", key: "Reasoning"}]
-    rendered = create_renderer(tokenizer).render_ids(messages)
-
-    assert "Reasoning" in tokenizer.decode(rendered)
-    assert rendered == tokenizer.apply_chat_template(messages, return_dict=False)
 
 
 def test_literal_delimiters_stay_text(tokenizer):

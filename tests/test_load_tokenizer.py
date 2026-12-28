@@ -1,12 +1,4 @@
-"""Unit tests for ``renderers.base.load_tokenizer`` security policy.
-
-The renderers package centralises ``trust_remote_code`` handling here:
-default off, opt-in only for the Moonshot Kimi-K2 family, and even then
-pinned to a reviewed revision so a future malicious push to the upstream
-repo doesn't auto-propagate.
-"""
-
-from __future__ import annotations
+"""``load_tokenizer``: only reviewed code runs, and only from the reviewed commit."""
 
 import re
 from types import SimpleNamespace
@@ -16,18 +8,16 @@ import pytest
 
 from renderers import base
 from renderers.base import TOKENIZER_SOURCE_OVERRIDES, TRUSTED_REVISIONS, load_tokenizer
-from tests.model_assets import load_test_tokenizer
-
-# ---------------------------------------------------------------------------
-# Allow-list shape
-# ---------------------------------------------------------------------------
 
 
-def test_trusted_revisions_only_reviewed_families():
-    """Only reviewed custom-tokenizer models (Moonshot Kimi-K2 and Qwen4) are
-    allowed to run repo-supplied Python at ``from_pretrained`` time. Adding a
-    new entry here means the renderers package is opting into arbitrary-code
-    execution for that model — should require deliberate review."""
+@pytest.fixture
+def from_pretrained():
+    with patch("transformers.AutoTokenizer.from_pretrained") as mock:
+        yield mock
+
+
+def test_the_models_that_may_run_their_own_code():
+    """A new entry lets that repository run its Python: review it first."""
     assert set(TRUSTED_REVISIONS) == {
         "moonshotai/Kimi-K2-Instruct",
         "moonshotai/Kimi-K2.5",
@@ -35,140 +25,53 @@ def test_trusted_revisions_only_reviewed_families():
         "Qwen/Qwen4-35B-A3B",
         "Qwen/Qwen4-35B-A3B-FP8",
     }
+    # A branch or a tag can move to code that nobody has reviewed.
+    for revision in TRUSTED_REVISIONS.values():
+        assert re.fullmatch("[0-9a-f]{40}", revision)
 
 
-def test_trusted_revisions_are_full_shas():
-    """Every pinned revision must be a 40-char hex sha — never a branch
-    name like ``main`` or ``HEAD``, which would defeat the purpose by
-    auto-resolving to whatever ``HEAD`` points at."""
-    sha_re = re.compile(r"^[0-9a-f]{40}$")
-    for model, rev in TRUSTED_REVISIONS.items():
-        assert sha_re.fullmatch(rev), (
-            f"{model}: revision {rev!r} is not a 40-char hex sha — "
-            f"branch names / tags can drift, only commit shas pin behaviour."
+@pytest.mark.parametrize("model", TRUSTED_REVISIONS)
+def test_trusted_models_load_the_reviewed_commit(from_pretrained, model):
+    reviewed = TRUSTED_REVISIONS[model]
+    with pytest.raises(ValueError, match="reviewed remote-code revision"):
+        load_tokenizer(model, revision="a" * 40)
+    from_pretrained.assert_not_called()
+
+    for revision in (None, reviewed):
+        load_tokenizer(model, revision=revision)
+        from_pretrained.assert_called_with(
+            model, trust_remote_code=True, revision=reviewed
         )
 
 
-# ---------------------------------------------------------------------------
-# Call-shape: which kwargs reach AutoTokenizer.from_pretrained?
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("revision", [None, "a" * 40])
-@patch("transformers.AutoTokenizer.from_pretrained")
-def test_unlisted_model_loads_without_remote_code(mock_from_pretrained, revision):
-    """Ordinary assets can be pinned without enabling remote code."""
-    load_tokenizer("Qwen/Qwen3-0.6B", revision=revision)
-    args, kwargs = mock_from_pretrained.call_args
-    assert args == ("Qwen/Qwen3-0.6B",)
-    expected = {"trust_remote_code": False}
-    if revision is not None:
-        expected["revision"] = revision
-    assert kwargs == expected
-
-
 @pytest.mark.parametrize(
-    "model", ["moonshotai/Kimi-K2.5", "Qwen/Qwen4-35B-A3B", "Qwen/Qwen4-35B-A3B-FP8"]
+    "model", ["Qwen/Qwen3-0.6B", "moonshotai/Kimi-K3", "org/fine-tune", "/local/path"]
 )
-@pytest.mark.parametrize("override", ["none", "match", "mismatch"])
-@patch("transformers.AutoTokenizer.from_pretrained")
-def test_trusted_models_load_with_pinned_revision(
-    mock_from_pretrained, model, override
-):
-    """Reviewed remote-code models load with trust_remote_code=True and their
-    pinned sha from TRUSTED_REVISIONS — never a branch name or mismatched sha."""
-    pinned = TRUSTED_REVISIONS[model]
-    revision = (
-        None if override == "none" else (pinned if override == "match" else "a" * 40)
+def test_other_models_run_no_code(from_pretrained, model):
+    load_tokenizer(model)
+    from_pretrained.assert_called_with(model, trust_remote_code=False)
+    load_tokenizer(model, revision="a" * 40)
+    from_pretrained.assert_called_with(
+        model, trust_remote_code=False, revision="a" * 40
     )
-    if override == "mismatch":
-        with pytest.raises(ValueError, match="reviewed remote-code revision"):
-            load_tokenizer(model, revision=revision)
-        mock_from_pretrained.assert_not_called()
-        return
-    load_tokenizer(model, revision=revision)
-    args, kwargs = mock_from_pretrained.call_args
-    assert args == (model,)
-    assert kwargs == {
-        "trust_remote_code": True,
-        "revision": pinned,
-    }
 
 
-@pytest.mark.parametrize(
-    "revision", [None, TRUSTED_REVISIONS["moonshotai/Kimi-K2.5"], "a" * 40]
-)
-@patch("transformers.AutoTokenizer.from_pretrained")
-def test_kimi_loads_with_pinned_revision(mock_from_pretrained, revision):
-    """Kimi-K2 family: trust_remote_code=True, revision pinned to the
-    sha listed in TRUSTED_REVISIONS — never a branch name."""
-    if revision is not None and revision != TRUSTED_REVISIONS["moonshotai/Kimi-K2.5"]:
-        with pytest.raises(ValueError, match="reviewed remote-code revision"):
-            load_tokenizer("moonshotai/Kimi-K2.5", revision=revision)
-        mock_from_pretrained.assert_not_called()
-        return
-    load_tokenizer("moonshotai/Kimi-K2.5", revision=revision)
-    args, kwargs = mock_from_pretrained.call_args
-    assert args == ("moonshotai/Kimi-K2.5",)
-    assert kwargs == {
-        "trust_remote_code": True,
-        "revision": TRUSTED_REVISIONS["moonshotai/Kimi-K2.5"],
-    }
-
-
-@patch("transformers.AutoTokenizer.from_pretrained")
-def test_meta_llama_loads_tokenizer_from_unsloth_mirror(mock_from_pretrained):
-    """Canonical Meta Llama repos are gated; load their tokenizer/chat
-    template from the audited unrestricted mirror while preserving the
-    canonical name for renderer auto-resolution."""
-    canonical = "meta-llama/Llama-3.2-1B-Instruct"
-    mirror = "unsloth/Llama-3.2-1B-Instruct"
-    mock_from_pretrained.return_value = SimpleNamespace(name_or_path=mirror)
-
-    tok = load_tokenizer(canonical)
-
-    args, kwargs = mock_from_pretrained.call_args
-    assert args == (mirror,)
-    assert kwargs == {"trust_remote_code": False}
-    assert tok.name_or_path == canonical
-
-
-@patch("transformers.AutoTokenizer.from_pretrained")
-def test_unknown_path_falls_through_to_no_remote_code(mock_from_pretrained):
-    """Unknown / fine-tuned model paths — including ``moonshotai/Kimi-K2*``
-    look-alikes that aren't in the allow-list — must fall through to
-    ``trust_remote_code=False``. No prefix matching, no fuzzy fallback.
-    Callers who legitimately need a custom-code tokenizer outside the
-    allow-list call ``AutoTokenizer.from_pretrained`` themselves."""
-    cases = [
-        "some-org/random-finetune",
-        "moonshotai/Kimi-K3",  # hypothetical future, NOT in allow-list
-        "/local/path/to/tokenizer",
-    ]
-    for name in cases:
-        mock_from_pretrained.reset_mock()
-        load_tokenizer(name)
-        args, kwargs = mock_from_pretrained.call_args
-        assert args == (name,)
-        assert kwargs == {"trust_remote_code": False}, (
-            f"{name}: unlisted path leaked trust_remote_code=True"
-        )
-
-
-def test_tokenizer_source_overrides_are_exact_llama_mirrors():
-    """Mirror overrides are intentionally narrow: only verified
-    byte-identical Llama tokenizer/template mirrors should live here."""
+def test_llama_loads_from_a_mirror(from_pretrained):
+    """Meta's repositories are gated. The mirrors have the same tokenizer files."""
     assert TOKENIZER_SOURCE_OVERRIDES == {
         "meta-llama/Llama-3.2-1B-Instruct": "unsloth/Llama-3.2-1B-Instruct",
         "meta-llama/Llama-3.2-3B-Instruct": "unsloth/Llama-3.2-3B-Instruct",
     }
+    for model, mirror in TOKENIZER_SOURCE_OVERRIDES.items():
+        from_pretrained.return_value = SimpleNamespace(name_or_path=mirror)
+        # The renderer is chosen by the name.
+        assert load_tokenizer(model).name_or_path == model
+        from_pretrained.assert_called_with(mirror, trust_remote_code=False)
 
 
-def test_lossy_byo_preserves_ids_without_content_attribution():
-    """Neither offsets nor decoding tell where a token starts."""
-
-    class _NoOffsets:
-        name_or_path = "anywhere/anything"
+def test_a_tokenizer_that_does_not_tell_where_a_token_starts():
+    class Tokenizer:
+        name_or_path = "org/model"
 
         def encode(self, text, *, add_special_tokens=False):
             assert add_special_tokens is False
@@ -178,43 +81,10 @@ def test_lossy_byo_preserves_ids_without_content_attribution():
             return "?" * len(token_ids)
 
         def __call__(self, *args, **kwargs):
-            raise NotImplementedError("BYO tokenizer has no offsets")
+            raise NotImplementedError
 
-    tokenizer = _NoOffsets()
-    assert base._get_offset_tokenizer(tokenizer) is None
-
-    attributed = base.attribute_text_segments(
-        tokenizer,
-        [("user\n", False), ("hello", True)],
-    )
-
+    assert base._get_offset_tokenizer(Tokenizer()) is None
+    segments = [("user\n", False), ("hello", True)]
+    attributed = base.attribute_text_segments(Tokenizer(), segments)
     assert attributed == [(10, False)]
     assert attributed.has_content_attribution is False
-
-
-# ---------------------------------------------------------------------------
-# Smoke: real tokenizer loads behave as expected
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.model
-def test_load_tokenizer_real_qwen_works_without_remote_code():
-    """End-to-end: an unlisted model loads successfully without
-    trust_remote_code. Qwen tokenizers don't ship custom Python."""
-    tok = load_test_tokenizer("Qwen/Qwen3-0.6B")
-    assert tok is not None
-    # Smoke: the tokenizer can encode a basic string.
-    ids = tok.encode("hello", add_special_tokens=False)
-    assert len(ids) > 0
-
-
-@pytest.mark.model
-def test_load_tokenizer_real_kimi_uses_pinned_revision():
-    """End-to-end: Kimi-K2.5 loads via the pinned-revision path. The
-    parity tests already exercise this path — this test pins the
-    contract that ``load_tokenizer`` is the only sanctioned entry
-    point for the trusted-revision allow-list."""
-    tok = load_test_tokenizer("moonshotai/Kimi-K2.5")
-    assert tok is not None
-    ids = tok.encode("hello", add_special_tokens=False)
-    assert len(ids) > 0

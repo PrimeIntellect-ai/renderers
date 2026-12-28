@@ -1,7 +1,7 @@
 """gpt-oss: how chat messages become harmony messages.
 
 The reference is OpenAI's harmony package for the format and vLLM for the
-conversion; see ``_harmony_messages`` in :mod:`tests.reference_rendering`.
+conversion; see :mod:`tests.reference`.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import pytest
 
 from renderers import create_renderer
 from tests.model_assets import load_test_tokenizer
-from tests.reference_rendering import render_reference
+from tests.reference import render_reference
 
 pytestmark = pytest.mark.model
 

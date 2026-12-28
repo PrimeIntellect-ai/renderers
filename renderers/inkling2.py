@@ -83,9 +83,8 @@ class Inkling2Renderer(InklingMessageRenderer):
     ) -> RenderedTokens | None:
         """Append user and tool messages after a sampling stop or closed tool call.
 
-        A truncated turn needs a close the template would add, and an unnamed
-        tool result takes its name from the issuing assistant, which
-        ``new_messages`` omits; both decline so the caller re-renders.
+        A truncated turn needs a close that the template would add. It declines, so
+        the caller renders the conversation again.
         """
         if not self._can_bridge_completion(
             previous_completion_ids
@@ -93,16 +92,8 @@ class Inkling2Renderer(InklingMessageRenderer):
             self.effective_thinking_retention, new_messages
         ):
             return None
-        for message in new_messages:
-            role = message.get("role")
-            if role not in ("user", "tool"):
-                return None
-            if (
-                role == "tool"
-                and not message.get("name")
-                and message.get("tool_call_id")
-            ):
-                return None
+        if any(m.get("role") not in ("user", "tool") for m in new_messages):
+            return None
 
         out = TokenStream(
             self._tokenizer,

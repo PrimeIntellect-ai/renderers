@@ -237,6 +237,27 @@ def as_vllm_does(message: Message, content_format: str) -> Message:
     return changed
 
 
+def _with_tool_names(
+    results: list[Message], names: list[str | None], ids: Sequence[str] | None
+) -> list[Message] | None:
+    """Add the name of the tool to each result, or decline with ``None``.
+
+    ``names`` and ``ids`` are those of the calls. Without the ids, the names are
+    only known if all calls are to the same tool.
+    """
+    by_id = dict(zip(ids, names)) if ids and len(ids) == len(names) else {}
+    only = names[0] if len(set(names)) == 1 else None
+    named = []
+    for message in results:
+        if message.get("role") == "tool" and not message.get("name"):
+            name = by_id.get(message.get("tool_call_id") or "") or only
+            if not name:
+                return None
+            message = {**message, "name": name}
+        named.append(message)
+    return named
+
+
 class TokenRenderer:
     """Base class of the hand-written renderers.
 
@@ -249,8 +270,12 @@ class TokenRenderer:
     # and its own encoder reads the messages as they are.
     content_format: Literal["string", "openai"] | None = "openai"
 
-    # Whether the order of tool results depends on the order of the calls.
+    # Whether the bridge needs the ids of the previous calls, because the template
+    # sorts the results like the calls, or because it writes the name of the tool.
     supports_previous_tool_call_ids = False
+
+    # Whether a tool result has the name of the tool. Clients often leave it out.
+    names_tool_results = False
 
     _tokenizer: Tokenizer
     # ``bridge_to_next_turn`` without ``previous_tool_call_ids`` if unsupported.
@@ -302,7 +327,17 @@ class TokenRenderer:
         ):
             return None
         kwargs: dict[str, Any] = {"tools": tools}
-        if self.supports_previous_tool_call_ids:
+        if self.names_tool_results:
+            if any(m.get("role") == "tool" and not m.get("name") for m in new_messages):
+                previous = self.parse_response(
+                    previous_completion_ids, tools=tools, prompt_ids=previous_prompt_ids
+                )
+                names = [call.name for call in previous.tool_calls]
+                named = _with_tool_names(new_messages, names, previous_tool_call_ids)
+                if named is None:
+                    return None
+                new_messages = named
+        elif self.supports_previous_tool_call_ids:
             kwargs["previous_tool_call_ids"] = previous_tool_call_ids
         return self._bridge(
             previous_prompt_ids,

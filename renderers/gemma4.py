@@ -337,6 +337,9 @@ class _ArgumentParser:
 class Gemma4Renderer(TokenRenderer):
     """Deterministic renderer for the canonical Gemma 4 instruction models."""
 
+    supports_previous_tool_call_ids = True
+    names_tool_results = True
+
     @property
     def is_prefix_stable(self) -> bool:
         """Whether full renders preserve completed conversation prefixes."""
@@ -999,21 +1002,10 @@ class Gemma4Renderer(TokenRenderer):
         if previous_ids[-1] == self._tool_response_start:
             if any(message.get("role") != "tool" for message in new_messages):
                 return None
-            parsed_calls = [call for call in parsed.tool_calls if call.name]
-            if not parsed_calls and any(not m.get("name") for m in new_messages):
-                return None
             for i, message in enumerate(new_messages):
-                name = message.get("name")
-                if not name:
-                    if len(parsed_calls) == len(new_messages):
-                        name = parsed_calls[i].name
-                    elif len(parsed_calls) == 1:
-                        name = parsed_calls[0].name
-                    else:
-                        return None
                 self._emit_tool_response_body(
                     em,
-                    str(name),
+                    str(message["name"]),
                     message.get("content"),
                     i,
                     emit_start=i > 0,

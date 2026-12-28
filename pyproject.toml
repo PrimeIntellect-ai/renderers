@@ -15,8 +15,6 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.15"
 dependencies = [
-    "numpy",
-    "openai>=1.108.1",
     "tiktoken",
     "jinja2",
     # Used by GptOssRenderer to render and parse harmony tokens. Vendoring
@@ -101,7 +99,6 @@ packages = ["renderers"]
 dev = [
     "pre-commit",
     "pytest>=7.0.0",
-    "pytest-asyncio>=0.21.0",
     "pytest-xdist>=3.6.0",
     "ruff",
     "ty>=0.0.1a29,<0.0.22",

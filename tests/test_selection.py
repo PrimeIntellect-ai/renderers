@@ -17,10 +17,9 @@ LAZY = {"__init__", "base", "configs", "custom"}
         ("renderers/qwen3.py", {"qwen3"}),
         ("renderers/qwen35.py", {"qwen35", "qwen36", "qwen38"}),
         ("renderers/inkling_messages.py", {"inkling", "inkling2"}),
-        ("renderers/client.py", set()),
         ("renderers/stream.py", RENDERERS),
         ("renderers/base.py", RENDERERS),
-        ("tests/test_client.py", set()),
+        ("tests/test_docs.py", set()),
         ("README.md", set()),
     ],
 )

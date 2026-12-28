@@ -87,7 +87,6 @@ def scan_reasoning(
     ids: list[int],
     *,
     prefilled: bool = False,
-    initial_only: bool = True,
     assistant_prefix: str = "<|im_start|>assistant\n",
     open_id: int | None = None,
     close_id: int | None = None,
@@ -103,7 +102,6 @@ def scan_reasoning(
     Tagged formats recognize an opener after leading whitespace in the assistant
     body, or continue reasoning opened in the prompt. A first close permanently
     switches to content. Atomic delimiters match token IDs, not lookalike text.
-    Explicit channel formats can opt into channel transitions instead.
 
     ``tool_start_closes_reasoning`` lets an atomic tool-call opener end a
     region that has no close marker, as vLLM's parsers do for these formats.
@@ -117,128 +115,55 @@ def scan_reasoning(
             open_marker=open_marker,
             close_marker=close_marker,
             assistant_prefix=assistant_prefix,
-            initial_only=initial_only,
         )
     end = next((i for i, token in enumerate(ids) if token in stop_ids), len(ids))
-    ids = (
-        _after_header(tokenizer, ids[:end], assistant_prefix)
-        if initial_only
-        else ids[:end]
-    )
+    ids = _after_header(tokenizer, ids[:end], assistant_prefix)
     if open_id is None:
         open_id = _single_marker_id(tokenizer, "<think>")
     if close_id is None:
         close_id = _single_marker_id(tokenizer, "</think>")
-    if initial_only:
-        # Reasoning-first grammars have one initial reasoning region. Once it
-        # closes, later markers are content, not a new reasoning channel.
-        if open_id is not None and close_id is not None:
-            opening = next((i for i, token in enumerate(ids) if token == open_id), -1)
-            explicit = opening != -1 and not _decode(tokenizer, ids[:opening]).strip()
-            if not prefilled and not explicit:
-                return ReasoningBoundary(False, None)
-            start = opening + 1 if explicit else 0
-            close = next((i for i in range(start, len(ids)) if ids[i] == close_id), -1)
-            by_tool = False
-            if close == -1 and tool_start_closes_reasoning:
-                close = next(
-                    (i for i in range(start, len(ids)) if ids[i] == tool_start_id), -1
-                )
-                by_tool = close != -1
-            return ReasoningBoundary(
-                close == -1,
-                _decode(
-                    tokenizer,
-                    [
-                        token
-                        for token in ids[start : close if close != -1 else len(ids)]
-                        if token != open_id
-                    ],
-                ),
-                by_tool,
-            )
-        text = _decode(tokenizer, ids)
-        opening = text.find(open_marker)
-        explicit = opening != -1 and not text[:opening].strip()
+    # Reasoning-first grammars have one initial reasoning region. Once it
+    # closes, later markers are content, not a new reasoning channel.
+    if open_id is not None and close_id is not None:
+        opening = next((i for i, token in enumerate(ids) if token == open_id), -1)
+        explicit = opening != -1 and not _decode(tokenizer, ids[:opening]).strip()
         if not prefilled and not explicit:
             return ReasoningBoundary(False, None)
-        start = opening + len(open_marker) if explicit else 0
-        close = text.find(close_marker, start)
+        start = opening + 1 if explicit else 0
+        close = next((i for i in range(start, len(ids)) if ids[i] == close_id), -1)
         by_tool = False
         if close == -1 and tool_start_closes_reasoning:
-            tool = next((i for i, t in enumerate(ids) if t == tool_start_id), -1)
-            tool_pos = len(_decode(tokenizer, ids[:tool])) if tool != -1 else -1
-            if tool_pos >= start:
-                close, by_tool = tool_pos, True
+            close = next(
+                (i for i in range(start, len(ids)) if ids[i] == tool_start_id), -1
+            )
+            by_tool = close != -1
         return ReasoningBoundary(
             close == -1,
-            text[start : close if close != -1 else len(text)].replace(open_marker, ""),
+            _decode(
+                tokenizer,
+                [
+                    token
+                    for token in ids[start : close if close != -1 else len(ids)]
+                    if token != open_id
+                ],
+            ),
             by_tool,
         )
-
-    events: list[tuple[int, int, bool | None]]
-    if open_id is None or close_id is None:
-        text = _decode(tokenizer, ids)
-        import re
-
-        events = [
-            (m.start(), m.end(), m.group() == "<think>")
-            for m in re.finditer(r"<think>|</think>", text)
-        ]
-        events.extend(
-            (len(_decode(tokenizer, ids[:i])), 0, None)
-            for i, token in enumerate(ids)
-            if token == tool_start_id
-        )
-        end = len(text)
-
-        def decode_region(a, b):
-            return text[a:b]
-    else:
-        events = [
-            (i, i + 1, t == open_id)
-            for i, t in enumerate(ids)
-            if t in {open_id, close_id}
-        ]
-        events.extend(
-            (i, 0, None) for i, token in enumerate(ids) if token == tool_start_id
-        )
-        end = len(ids)
-
-        def decode_region(a, b):
-            return _decode(tokenizer, ids[a:b])
-
-    active = prefilled
-    start = 0
+    text = _decode(tokenizer, ids)
+    opening = text.find(open_marker)
+    explicit = opening != -1 and not text[:opening].strip()
+    if not prefilled and not explicit:
+        return ReasoningBoundary(False, None)
+    start = opening + len(open_marker) if explicit else 0
+    close = text.find(close_marker, start)
     by_tool = False
-    closed_regions: list[tuple[int, int]] = []
-    events.sort()
-    for n, (pos, after, opening) in enumerate(events):
-        if opening is None:
-            if not active:
-                break
-            # While a region is active, its next close ends it; without one,
-            # the tool opener does.
-            if tool_start_closes_reasoning and all(
-                o is not False for _, _, o in events[n + 1 :]
-            ):
-                closed_regions.append((start, pos))
-                active = False
-                by_tool = True
-            continue
-        if opening:
-            if not active:
-                active = True
-                start = after
-            elif pos == 0:
-                start = after
-        elif active:
-            closed_regions.append((start, pos))
-            active = False
-    if active:
-        closed_regions.append((start, end))
+    if close == -1 and tool_start_closes_reasoning:
+        tool = next((i for i, t in enumerate(ids) if t == tool_start_id), -1)
+        tool_pos = len(_decode(tokenizer, ids[:tool])) if tool != -1 else -1
+        if tool_pos >= start:
+            close, by_tool = tool_pos, True
     return ReasoningBoundary(
-        is_open=active,
-        text="".join(decode_region(a, b) for a, b in closed_regions),
-        closed_by_tool=by_tool,
+        close == -1,
+        text[start : close if close != -1 else len(text)].replace(open_marker, ""),
+        by_tool,
     )

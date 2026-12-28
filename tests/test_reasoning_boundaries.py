@@ -338,7 +338,7 @@ def test_later_reasoning_markers_follow_the_format_grammar(name):
         prompt_ids=prompt,
     )
     if name == "gemma4":
-        assert result.content == ""
+        assert result.content == "Answer"
         assert "more reasoning" in result.reasoning_content
         assert result.reasoning_complete is False
     else:

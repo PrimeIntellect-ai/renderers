@@ -260,6 +260,27 @@ def test_parser_removes_the_thought_label_before_blank_lines():
     assert (parsed.reasoning_content, parsed.content) == ("Hm.", "Yes.")
 
 
+@pytest.mark.parametrize("opened_by_prompt", [False, True])
+@pytest.mark.parametrize("closed", [False, True])
+def test_every_thought_is_reasoning(opened_by_prompt, closed):
+    """A later thought used to be content, or to hide the content before it."""
+    tokenizer, renderer = _gemma4()
+    label = "<|channel>thought\n"
+    text = (
+        ("" if opened_by_prompt else label)
+        + f"One.<channel|>Yes.<|tool_call>call:f{{}}<tool_call|>{label} Two."
+        + ("<channel|>No." if closed else "")
+    )
+    parsed = renderer.parse_response(
+        tokenizer.encode(text, add_special_tokens=False),
+        prompt_ids=tokenizer.encode(label if opened_by_prompt else "<|turn>model\n"),
+    )
+    assert parsed.reasoning_content == "One. Two."
+    assert parsed.content == ("Yes.No." if closed else "Yes.")
+    assert [call.name for call in parsed.tool_calls] == ["f"]
+    assert parsed.reasoning_complete is closed
+
+
 def test_the_thought_label_is_never_reasoning():
     tokenizer, renderer = _gemma4()
     ids = tokenizer.encode("<|channel>thought\nHm.", add_special_tokens=False)

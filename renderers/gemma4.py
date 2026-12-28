@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from itertools import pairwise
 from typing import Any
 
-from renderers.reasoning import scan_reasoning, prompt_ends_in_reasoning
+from renderers.reasoning import prompt_ends_in_reasoning
 
 from renderers.base import (
     Message,
@@ -829,11 +829,6 @@ class Gemma4Renderer(TokenRenderer):
             prompt += [*thought, self._channel_end]
         return prompt
 
-    @staticmethod
-    def _thought(text: str) -> str:
-        """The reasoning without the label of its channel."""
-        return "" if text == "thought" else text.removeprefix("thought\n").strip()
-
     def _decode(self, token_ids: list[int]) -> str:
         if not token_ids:
             return ""
@@ -896,18 +891,13 @@ class Gemma4Renderer(TokenRenderer):
         tools: list[ToolSpec] | None = None,
         prompt_ids: list[int] | None = None,
     ) -> ParsedResponse:
-        """Parse explicit thought channels and prompt-prefilled continuations.
+        """Split a completion into its thoughts, tool calls and content.
 
-        Pass ``prompt_ids`` to distinguish a truncated post-tool thought from
-        ordinary first-turn content. Without it, parse the completion as
-        self-contained and require an explicit thought channel.
+        Without ``prompt_ids``, a thought that the prompt has opened, like after
+        a tool response, is taken for content.
         """
-        stop_ids = {self._turn_end, self._tool_response_start, self._eos}
-        end = len(token_ids)
-        for i, token_id in enumerate(token_ids):
-            if token_id in stop_ids:
-                end = i
-                break
+        stop_ids = set(self.get_stop_token_ids())
+        end = next((i for i, t in enumerate(token_ids) if t in stop_ids), None)
         ids = list(token_ids[:end])
 
         prefix = [self._turn_start, *self._model_prefix]
@@ -916,7 +906,7 @@ class Gemma4Renderer(TokenRenderer):
             ids = ids[len(prefix) :]
             base_offset = len(prefix)
 
-        prefilled_thinking = prompt_ends_in_reasoning(
+        thinking = continues_thought = prompt_ends_in_reasoning(
             self._tokenizer,
             prompt_ids,
             open_marker="<|channel>thought",
@@ -924,100 +914,51 @@ class Gemma4Renderer(TokenRenderer):
             stop_ids=stop_ids,
             initial_only=False,
         )
-        boundary = scan_reasoning(
-            self._tokenizer,
-            ids,
-            prefilled=prefilled_thinking,
-            initial_only=False,
-            open_id=self._channel_start,
-            close_id=self._channel_end,
-            tool_start_id=self._tool_call_start,
-            tool_start_closes_reasoning=True,
-        )
-        if boundary.is_open:
-            text = boundary.text or ""
-            # The prompt has the label already if the text continues its channel.
-            labeled = not prefilled_thinking or ids[:1] == [self._channel_start]
-            reasoning = self._thought(text) if labeled else text.strip()
-            return ParsedResponse(
-                content="",
-                reasoning_content=reasoning,
-                reasoning_complete=False,
-            )
-
-        def thought_end(start: int) -> int:
-            """Index of the closer, else of a tool call that ended the thought."""
-            closer = self._channel_end
-            if self._channel_end not in ids[start:] and boundary.closed_by_tool:
-                closer = self._tool_call_start
-            return next((i for i in range(start, len(ids)) if ids[i] == closer), -1)
-
-        reasoning: str | None = None
+        thoughts: list[list[int]] = [[]] if continues_thought else []
         content_ids: list[int] = []
-        cursor = 0
-        if ids and ids[0] == self._channel_start:
-            channel_end = thought_end(1)
-            thought = ids[1:] if channel_end == -1 else ids[1:channel_end]
-            reasoning = self._thought(self._decode(thought))
-            if channel_end == -1:
-                return ParsedResponse(
-                    content="",
-                    reasoning_content=reasoning,
-                    tool_calls=[],
-                    reasoning_complete=False,
-                )
-            cursor = channel_end + int(ids[channel_end] == self._channel_end)
-        elif prefilled_thinking:
-            # After a tool response, the canonical generation prompt already
-            # ends with ``<|channel>thought\n``. The sampled completion therefore
-            # starts with the thought body and contains only the closing
-            # ``<channel|>`` marker. The supplied prompt identifies this
-            # continuation, including when it truncates before the closer.
-            channel_end = thought_end(0)
-            if channel_end != -1:
-                reasoning = self._decode(ids[:channel_end]).strip()
-                cursor = channel_end + int(ids[channel_end] == self._channel_end)
-            else:
-                return ParsedResponse(
-                    content="",
-                    reasoning_content=self._decode(ids).strip(),
-                    reasoning_complete=False,
-                )
-
         tool_calls: list[ParsedToolCall] = []
+        cursor = 0
         while cursor < len(ids):
-            try:
-                start = ids.index(self._tool_call_start, cursor)
-            except ValueError:
-                content_ids.extend(ids[cursor:])
-                break
-            content_ids.extend(ids[cursor:start])
-            try:
-                call_end = ids.index(self._tool_call_end, start + 1)
-            except ValueError:
-                raw = self._decode(ids[start + 1 :]).strip()
+            token, start = ids[cursor], cursor
+            cursor += 1
+            if token == self._channel_start:
+                thinking = True
+                thoughts.append([])
+            elif token == self._channel_end:
+                thinking = False
+            elif token == self._tool_call_start and not (
+                # A thought that is closed later has only quoted this call.
+                thinking and self._channel_end in ids[cursor:]
+            ):
+                thinking = False
+                closed = self._tool_call_end in ids[cursor:]
+                call_end = ids.index(self._tool_call_end, cursor) if closed else None
+                raw = self._decode(ids[cursor:call_end]).strip()
+                cursor = len(ids) if call_end is None else call_end + 1
+                span = (base_offset + start, base_offset + cursor)
                 tool_calls.append(
-                    ParsedToolCall(
+                    self._parse_tool_call(raw, span, tools)
+                    if closed
+                    else ParsedToolCall(
                         raw=raw,
-                        token_span=(base_offset + start, base_offset + len(ids)),
+                        token_span=span,
                         status=ToolCallParseStatus.UNCLOSED_BLOCK,
                     )
                 )
-                break
-            raw = self._decode(ids[start + 1 : call_end]).strip()
-            tool_calls.append(
-                self._parse_tool_call(
-                    raw,
-                    (base_offset + start, base_offset + call_end + 1),
-                    tools,
-                )
-            )
-            cursor = call_end + 1
+            else:
+                (thoughts[-1] if thinking else content_ids).append(token)
 
+        texts = [self._decode(thought) for thought in thoughts]
+        # The label of a thought that the prompt has opened is in the prompt.
+        for i in range(int(continues_thought), len(texts)):
+            texts[i] = (
+                "" if texts[i] == "thought" else texts[i].removeprefix("thought\n")
+            )
         return ParsedResponse(
             content=self._decode(content_ids).strip(),
-            reasoning_content=reasoning,
+            reasoning_content="".join(texts).strip() if thoughts else None,
             tool_calls=tool_calls,
+            reasoning_complete=not thinking,
         )
 
     def get_stop_token_ids(self) -> list[int]:
@@ -1031,20 +972,10 @@ class Gemma4Renderer(TokenRenderer):
         *,
         tools: list[ToolSpec] | None = None,
     ) -> RenderedTokens | None:
-        boundary = scan_reasoning(
-            self._tokenizer,
-            previous_completion_ids,
-            prompt_ids=previous_prompt_ids,
-            stop_ids=set(self.get_stop_token_ids()),
-            tool_start_id=self._tool_call_start,
-            tool_start_closes_reasoning=True,
-            initial_only=False,
-            open_id=self._channel_start,
-            close_id=self._channel_end,
-            open_marker="<|channel>thought",
-            close_marker="<channel|>",
+        parsed = self.parse_response(
+            previous_completion_ids, tools=tools, prompt_ids=previous_prompt_ids
         )
-        if boundary.is_open:
+        if not parsed.reasoning_complete:
             if any(t in self.get_stop_token_ids() for t in previous_completion_ids):
                 return None
             previous_completion_ids = [*previous_completion_ids, self._channel_end]
@@ -1070,13 +1001,7 @@ class Gemma4Renderer(TokenRenderer):
         if previous_ids[-1] == self._tool_response_start:
             if any(message.get("role") != "tool" for message in new_messages):
                 return None
-            parsed_calls = [
-                call
-                for call in self.parse_response(
-                    previous_completion_ids, tools=tools, prompt_ids=previous_prompt_ids
-                ).tool_calls
-                if call.name
-            ]
+            parsed_calls = [call for call in parsed.tool_calls if call.name]
             if not parsed_calls and any(not m.get("name") for m in new_messages):
                 return None
             for i, message in enumerate(new_messages):

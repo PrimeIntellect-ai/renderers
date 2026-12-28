@@ -88,6 +88,8 @@ _TOOLS_IN_USER_INTRO = (
 class Llama3Renderer(TokenRenderer):
     """Deterministic message → token renderer for Llama-3.x Instruct models."""
 
+    content_format = "string"
+
     @property
     def is_prefix_stable(self) -> bool:
         """Whether full renders preserve completed conversation prefixes."""

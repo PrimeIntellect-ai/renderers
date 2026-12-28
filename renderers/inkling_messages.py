@@ -54,6 +54,8 @@ _PART_KINDS = {
 class InklingMessageRenderer(TokenRenderer):
     """Renders messages; subclasses add media, bridging and parsing."""
 
+    content_format = None
+
     is_prefix_stable = True
 
     # Whether the generation prompt holds the first token of the assistant's turn.

@@ -125,6 +125,8 @@ def _message_reasoning(msg: Message) -> str | None:
 
 
 class LagunaXS2Renderer(TokenRenderer):
+    content_format = "string"
+
     @property
     def is_prefix_stable(self) -> bool:
         """Whether full renders preserve completed conversation prefixes."""

@@ -4,6 +4,7 @@ import pytest
 
 from renderers import MiniMaxM2RendererConfig, create_renderer
 from renderers.base import load_tokenizer
+from tests.reference_rendering import _render_hugging_face
 
 pytestmark = pytest.mark.model
 
@@ -26,12 +27,6 @@ CALL = {
 @pytest.fixture(scope="module")
 def tokenizer():
     return load_tokenizer(MODEL)
-
-
-def _reference(tokenizer, messages, **kwargs):
-    return tokenizer.apply_chat_template(
-        messages, tokenize=True, return_dict=False, **kwargs
-    )
 
 
 @pytest.mark.parametrize(
@@ -66,7 +61,7 @@ def _reference(tokenizer, messages, **kwargs):
 )
 def test_matches_template(tokenizer, messages):
     renderer = create_renderer(tokenizer)
-    assert renderer.render_ids(messages) == _reference(tokenizer, messages)
+    assert renderer.render_ids(messages) == _render_hugging_face(tokenizer, messages)
 
 
 def test_prefilled_think_is_not_sampled(tokenizer):
@@ -86,7 +81,7 @@ def test_bridge_drops_a_late_system_message_like_the_template(tokenizer):
     completion = renderer.render_ids([USER, CALL])[len(prompt) : -1]
     bridged = renderer.bridge_to_next_turn(prompt, completion, new)
     assert bridged is not None
-    assert bridged.token_ids == _reference(
+    assert bridged.token_ids == _render_hugging_face(
         tokenizer, [USER, CALL, *new], add_generation_prompt=True
     )
 

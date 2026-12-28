@@ -198,6 +198,8 @@ class _TokenBuilder:
 class PrimeQwen3Renderer(TokenRenderer):
     """Renderer for PrimeIntellect/Qwen3-0.6B and Qwen3-1.7B."""
 
+    content_format = "string"
+
     _default_tool_system = _DEFAULT_TOOL_SYSTEM
     _prompt_opens_think = False
 

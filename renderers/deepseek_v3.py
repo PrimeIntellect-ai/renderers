@@ -61,6 +61,8 @@ class DeepSeekV3Renderer(TokenRenderer):
     stored for protocol uniformity.
     """
 
+    content_format = "string"
+
     @property
     def is_prefix_stable(self) -> bool:
         """Whether full renders preserve completed conversation prefixes."""

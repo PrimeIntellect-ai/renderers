@@ -279,7 +279,7 @@ class DeepSeekV4Renderer(TokenRenderer):
         """See :func:`renderers.render_order`."""
         return [
             index
-            for logical in _prepare_messages(messages)
+            for logical in _prepare_messages(self._as_vllm_does(messages))
             for index in (
                 [block.message_index for block in logical.blocks]
                 or [logical.message_index]

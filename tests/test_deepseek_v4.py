@@ -92,18 +92,20 @@ def test_several_results_need_the_ids_of_the_calls_to_be_bridged(tokenizer, ids)
     assert (bridged is not None) == (ids == ["0", "1"])
 
 
-@pytest.mark.parametrize("dropped", [True, False])
-def test_a_developer_message_is_a_new_question(tokenizer, dropped):
+@pytest.mark.parametrize(
+    ("dropped", "tools"), [(True, None), (True, TOOLS), (False, None)]
+)
+def test_a_developer_message_is_a_new_question(tokenizer, dropped, tools):
     renderer = _renderer(tokenizer, enable_thinking=True, drop_thinking=dropped)
-    prompt = renderer.render_ids([_user("Hi")], add_generation_prompt=True)
-    completion = renderer.render_ids([_user("Hi"), ANSWER])[len(prompt) :]
-    new = {"role": "developer", "content": "Next."}
-    bridged = renderer.bridge_to_next_turn(prompt, completion, [new])
-    if dropped:
+    prompt = renderer.render_ids([_user("Hi")], tools=tools, add_generation_prompt=True)
+    completion = renderer.render_ids([_user("Hi"), ANSWER], tools=tools)[len(prompt) :]
+    new = [{"role": "developer", "content": "Next."}, _user("Go on.")]
+    bridged = renderer.bridge_to_next_turn(prompt, completion, new, tools=tools)
+    if dropped and not tools:
         assert bridged is None
     else:
         assert bridged.token_ids == renderer.render_ids(
-            [_user("Hi"), ANSWER, new], add_generation_prompt=True
+            [_user("Hi"), ANSWER, *new], tools=tools, add_generation_prompt=True
         )
 
 

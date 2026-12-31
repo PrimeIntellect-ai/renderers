@@ -285,9 +285,13 @@ class Player:
         had = prompt + completion
         bridged = bridge(completion)
         if bridged is None:
-            # A new question may need the reasoning before it removed.
+            # A new question may need the reasoning before it removed, unless the
+            # full render still has it.
             only_results = all(message["role"] == "tool" for message in new)
-            nothing_to_drop = self.thinking_is_off and not (
+            text = self.tokenizer.decode(had)
+            thoughts = [m.get("reasoning_content") or "" for m in messages[: k + 1]]
+            kept = any(t.strip() and t.strip() in text for t in thoughts)
+            nothing_to_drop = (self.thinking_is_off or kept) and not (
                 declined or self.model.rerenders_questions
             )
             unchanged = full.token_ids[: len(had)] == had

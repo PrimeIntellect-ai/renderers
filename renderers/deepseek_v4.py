@@ -37,7 +37,7 @@ from renderers.base import (
     trim_to_turn_close,
     name_and_arguments,
 )
-from renderers.configs import DeepSeekV4RendererConfig
+from renderers.configs import DeepSeekV4RendererConfig, ResolvedThinkingRetention
 from renderers.parsing import parse_deepseek_v4
 from renderers.reasoning import prompt_ends_in_reasoning
 from renderers.tagged import DEEPSEEK_V4_GRAMMAR
@@ -301,15 +301,7 @@ class DeepSeekV4Renderer(TokenRenderer):
     ):
         self._tokenizer = tokenizer
         self.config = config or DeepSeekV4RendererConfig()
-        implied_retention = (
-            "tool_cycle"
-            if self.config.enable_thinking and self.config.drop_thinking
-            else "all"
-        )
-        self.effective_thinking_retention = resolve_thinking_retention(
-            self.config,
-            implied_retention,
-        )
+        self.effective_thinking_retention = self._thinking_retention_for(None)
 
         self._bos = self._special_id(_BOS)
         self._eos = self._special_id(_EOS)
@@ -384,6 +376,16 @@ class DeepSeekV4Renderer(TokenRenderer):
             f"</{self._invoke_tag}>"
         )
 
+    def _drops_thinking(self, tools: list[ToolSpec] | None) -> bool:
+        """Whether reasoning before the last query is left out: never with tools."""
+        return self.config.enable_thinking and self.config.drop_thinking and not tools
+
+    def _thinking_retention_for(
+        self, tools: list[ToolSpec] | None
+    ) -> ResolvedThinkingRetention:
+        implied = "tool_cycle" if self._drops_thinking(tools) else "all"
+        return resolve_thinking_retention(self.config, implied)
+
     def _render_messages(
         self,
         messages: list[Message],
@@ -394,6 +396,7 @@ class DeepSeekV4Renderer(TokenRenderer):
         return self._render(
             messages,
             tools=tools,
+            drop_thinking=self._drops_thinking(tools),
             add_generation_prompt=add_generation_prompt,
             add_bos=True,
             add_preamble=True,
@@ -404,6 +407,7 @@ class DeepSeekV4Renderer(TokenRenderer):
         messages: list[Message],
         *,
         tools: list[ToolSpec] | None,
+        drop_thinking: bool,
         add_generation_prompt: bool,
         add_bos: bool,
         add_preamble: bool,
@@ -412,8 +416,7 @@ class DeepSeekV4Renderer(TokenRenderer):
         if not logical_messages:
             raise ValueError("No renderable messages provided.")
 
-        effective_drop_thinking = self.config.drop_thinking and not tools
-        if self.config.enable_thinking and effective_drop_thinking:
+        if drop_thinking:
             last_query = max(
                 (
                     index
@@ -424,8 +427,8 @@ class DeepSeekV4Renderer(TokenRenderer):
             )
             # The reference encoder removes internal developer/search-agent
             # messages before the latest query when historical thinking is
-            # dropped.  Public tool flows retain them because tools force
-            # ``effective_drop_thinking=False``.
+            # dropped.  Public tool flows retain them because with tools
+            # nothing is dropped.
             logical_messages = [
                 message
                 for index, message in enumerate(logical_messages)
@@ -617,7 +620,7 @@ class DeepSeekV4Renderer(TokenRenderer):
                 keep_reasoning = (
                     self.config.enable_thinking
                     and not previous_has_task
-                    and (not effective_drop_thinking or index > last_query_index)
+                    and (not drop_thinking or index > last_query_index)
                 )
                 if keep_reasoning:
                     emit_text(
@@ -721,7 +724,7 @@ class DeepSeekV4Renderer(TokenRenderer):
                 continue
             emit_special(self._assistant, transition_msg_idx)
             open_thinking = self.config.enable_thinking and (
-                not effective_drop_thinking or index >= last_query_index
+                not drop_thinking or index >= last_query_index
             )
             emit_special(
                 self._think_start if open_thinking else self._think_end,
@@ -776,7 +779,7 @@ class DeepSeekV4Renderer(TokenRenderer):
         previous_completion_ids: list[int],
         new_messages: list[Message],
         *,
-        tools: list[ToolSpec] | None = None,  # noqa: ARG002
+        tools: list[ToolSpec] | None = None,
         previous_tool_call_ids: Sequence[str] | None = None,
     ) -> RenderedTokens | None:
         """``previous_tool_call_ids`` are the IDs of the previous assistant message's
@@ -792,7 +795,7 @@ class DeepSeekV4Renderer(TokenRenderer):
             previous_completion_ids = [*previous_completion_ids, self._think_end]
 
         if should_rerender_for_thinking_retention(
-            self.effective_thinking_retention,
+            self._thinking_retention_for(tools),
             new_messages,
             is_user_query=_is_query_message,
         ):
@@ -817,6 +820,7 @@ class DeepSeekV4Renderer(TokenRenderer):
             extension = self._render(
                 [new_messages[i] for i in order],
                 tools=None,
+                drop_thinking=self._drops_thinking(tools),
                 add_generation_prompt=True,
                 add_bos=False,
                 add_preamble=False,

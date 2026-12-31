@@ -177,12 +177,14 @@ MODELS = (
         dropped_reasoning="",
         differs=("thinking tags in the content", "thinking in the text"),
         not_played=OTHER_IDS,
+        not_bridged=("question after a tool result",),
     ),
     Model(
         "moonshotai/Kimi-K2.6",
         dropped_reasoning="",
         differs=("thinking tags in the content", "thinking in the text"),
         not_played=OTHER_IDS,
+        not_bridged=("question after a tool result",),
     ),
     # The template doesn't close a single call, and drops a call after text.
     # All system messages go first, so the bridge can't add one.
@@ -271,6 +273,7 @@ MODELS = (
         dropped_reasoning="<|end|><|start|>assistant<|channel|>",
         guesses_cut_calls=True,
         same_files=("openai/gpt-oss-120b",),
+        not_bridged=("question after a tool result",),
     ),
     # All system messages go first, so the bridge can't add one.
     Model(

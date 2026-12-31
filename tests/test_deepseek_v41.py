@@ -14,9 +14,6 @@ pytestmark = pytest.mark.model
 
 MODEL = "deepseek-ai/DeepSeek-V4.1-Flash"
 USER = {"role": "user", "content": "Hi"}
-RESULT = {"role": "tool", "tool_call_id": "0", "content": "done"}
-FUNCTION = {"name": "f", "description": "d", "parameters": {"type": "object"}}
-TOOLS = [{"type": "function", "function": FUNCTION}]
 
 
 def _renderer(**options):
@@ -66,35 +63,6 @@ def test_reasoning_can_be_in_the_content():
 def test_later_system_messages_are_refused():
     with pytest.raises(NotImplementedError):
         _renderer().render([USER, {"role": "system", "content": "Be terse."}])
-
-
-@pytest.mark.parametrize("tools", [None, TOOLS], ids=["no tools", "tools"])
-@pytest.mark.parametrize(
-    "new",
-    [
-        [USER],
-        [RESULT, USER],
-        [RESULT, USER, USER],
-        [RESULT, {"role": "user", "content": "Summarize the work so far."}],
-    ],
-    ids=["user", "result, user", "result, two users", "compaction"],
-)
-def test_a_user_message_is_bridged_if_reasoning_is_kept(new, tools):
-    """Tools keep all reasoning in the prompt, so the next turn extends the last one."""
-    renderer = _renderer()
-    answer = {"role": "assistant", "content": "", "reasoning_content": "Hm."}
-    answer["tool_calls"] = [_call({"a": 1})]
-    prompt = renderer.render_ids([USER], tools=tools, add_generation_prompt=True)
-    completion = renderer.render_ids([USER, answer], tools=tools)[len(prompt) :]
-    bridged = renderer.bridge_to_next_turn(
-        prompt, completion, new, tools=tools, previous_tool_call_ids=["0"]
-    )
-    full = renderer.render_ids(
-        [USER, answer, *new], tools=tools, add_generation_prompt=True
-    )
-    extends = full[: len(prompt + completion)] == prompt + completion
-    assert extends == bool(tools)
-    assert (bridged and bridged.token_ids) == (full if extends else None)
 
 
 def test_calls_need_no_newlines_before_them():

@@ -296,6 +296,14 @@ MODELS = (
             "thinkingmachines/Inkling-2-Small-MXFP8",
         ),
     ),
+    Model(
+        "Amazon-FMR/Ergo-bf16",
+        not_bridged=LATER_SYSTEM,
+        same_files=(
+            "Amazon-FMR/Ergo",
+            "inference-optimization/Ergo-9B-A7B-small",
+        ),
+    ),
 )
 
 # Values to try for each option of a chat template. A renderer's config rejects

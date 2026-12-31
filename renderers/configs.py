@@ -115,6 +115,17 @@ class BaseRendererConfig(BaseConfig):
         return cls._template_fields
 
 
+class ErgoRendererConfig(BaseRendererConfig):
+    """Amazon Ergo renderer config."""
+
+    name: Literal["ergo"] = "ergo"
+    _template_fields = frozenset({"enable_thinking"})
+
+    enable_thinking: bool = True
+    """When ``True``, the generation prompt opens reasoning with ``<ctrl1>``.
+    When ``False``, it closes the empty reasoning block with ``<ctrl1><ctrl2>``."""
+
+
 class AutoRendererConfig(BaseRendererConfig):
     """Resolve the renderer from ``tokenizer.name_or_path`` at construction
     time via ``MODEL_RENDERER_MAP``. Carries only the shared
@@ -1182,6 +1193,7 @@ RendererConfig = Annotated[
         DeepSeekR10528RendererConfig,
         DeepSeekV4RendererConfig,
         DeepSeekV41RendererConfig,
+        ErgoRendererConfig,
         Intellect3RendererConfig,
         Intellect4RendererConfig,
         CustomRendererConfig,
@@ -1240,6 +1252,7 @@ _CONFIG_BY_NAME: dict[str, type[BaseRendererConfig]] = {
     "deepseek-r1-0528": DeepSeekR10528RendererConfig,
     "deepseek-v4": DeepSeekV4RendererConfig,
     "deepseek-v4.1": DeepSeekV41RendererConfig,
+    "ergo": ErgoRendererConfig,
     "intellect-3": Intellect3RendererConfig,
     "intellect-4": Intellect4RendererConfig,
 }
@@ -1276,6 +1289,7 @@ __all__ = [
     "DeepSeekV3RendererConfig",
     "DeepSeekV4RendererConfig",
     "DeepSeekV41RendererConfig",
+    "ErgoRendererConfig",
     "GLM45RendererConfig",
     "GLM51RendererConfig",
     "GLM53FlashRendererConfig",

@@ -1088,6 +1088,10 @@ MODEL_RENDERER_MAP: dict[str, str] = {
     # ``interleaved_thinking`` instead of ``preserved_thinking``).
     "tencent/Hy3": "hy3",
     "tencent/Hy3-FP8": "hy3",
+    # Amazon Ergo (1.1T MoE and 9B-A7B smoke checkpoint).
+    "Amazon-FMR/Ergo": "ergo",
+    "Amazon-FMR/Ergo-bf16": "ergo",
+    "inference-optimization/Ergo-9B-A7B-small": "ergo",
 }
 
 
@@ -1375,6 +1379,7 @@ def _populate_registry():
     from renderers.deepseek_v3 import DeepSeekV3Renderer
     from renderers.deepseek_v4 import DeepSeekV4Renderer
     from renderers.deepseek_v41 import DeepSeekV41Renderer
+    from renderers.ergo import ErgoRenderer
     from renderers.gemma4 import Gemma4Renderer
     from renderers.glm5 import (
         GLM5Renderer,
@@ -1440,6 +1445,7 @@ def _populate_registry():
             "deepseek-r1-0528": DeepSeekR10528Renderer,
             "deepseek-v4": DeepSeekV4Renderer,
             "deepseek-v4.1": DeepSeekV41Renderer,
+            "ergo": ErgoRenderer,
             "hy3": Hy3Renderer,
             "intellect-3": Intellect3Renderer,
             "intellect-4": Intellect4Renderer,

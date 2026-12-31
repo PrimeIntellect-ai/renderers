@@ -15,8 +15,11 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.15"
 dependencies = [
+    # These load the tokenizers of the models. tokenizers 1.0 has a new API without
+    # character offsets, and no release of Transformers accepts it yet.
+    "huggingface-hub",
     "tiktoken",
-    "jinja2",
+    "tokenizers>=0.22,<1",
     # Used by GptOssRenderer to render and parse harmony tokens. Vendoring
     # OpenAI's reference implementation keeps us byte-identical with vLLM
     # (which also uses it) and saves us mirroring a 330-line Jinja template.
@@ -33,19 +36,6 @@ dependencies = [
     # bases. Transitively brings pydantic, which ``renderers.configs`` also
     # imports directly.
     "prime-pydantic-config>=0.3.0.dev83",
-]
-
-[project.optional-dependencies]
-# Tokenizer loading uses Hugging Face. Text-only renderers can instead be
-# constructed with a compatible BYO tokenizer and do not import this
-# dependency. Character offsets are optional.
-transformers = [
-    "transformers>=5.22.2",
-]
-
-# The old name of the extra. verifiers and prime-rl still install through it.
-multimodal = [
-    "transformers>=5.22.2",
 ]
 
 [tool.hatch.version]
@@ -102,8 +92,9 @@ dev = [
     "pytest-xdist>=3.6.0",
     "ruff",
     "ty>=0.0.1a29,<0.0.22",
-    # Optional for consumers, but required by the tokenizer and parity tests.
+    # The tests compare with its tokenizers and with the chat templates.
     "transformers>=5.22.2",
+    "jinja2",
     # tml-renderers, the reference for Inkling, imports it without declaring it.
     "torch>=2.11.0",
 ]

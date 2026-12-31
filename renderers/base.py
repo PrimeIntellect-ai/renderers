@@ -1,8 +1,6 @@
 import json
 import logging
-import threading
 from collections.abc import Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import (
@@ -17,6 +15,8 @@ from typing import (
     runtime_checkable,
 )
 from weakref import WeakKeyDictionary
+
+from renderers.tokenizer import load_tokenizer as load_tokenizer
 
 if TYPE_CHECKING:
     from renderers.configs import (
@@ -692,12 +692,10 @@ class RenderedConversation:
 
 @runtime_checkable
 class Tokenizer(Protocol):
-    """Structural tokenizer surface used by hand-coded renderers.
+    """What a renderer needs from a tokenizer.
 
-    Hugging Face tokenizers satisfy this protocol, as can lightweight BYO
-    adapters around ``tokenizers.Tokenizer`` or another tokenizer backend.
-    Keeping the renderer-facing contract here makes ``transformers`` optional
-    for text rendering. Character offsets are optional; see
+    :func:`load_tokenizer` returns one. The tokenizers of Transformers fit too, and
+    so can a small class of your own. Character offsets are optional; see
     :class:`OffsetTokenizer`.
     """
 
@@ -1122,250 +1120,6 @@ MULTIMODAL_MODELS: dict[str, set[str]] = {
     "zai-org/GLM-5.3-Flash-BF16": {"image"},
     "meta-models/Muse-Glimmer-30B": {"image"},
 }
-
-
-_TRANSFORMERS_INSTALL_HINT = (
-    "Install the optional dependency with "
-    "`pip install 'renderers[transformers]'` (or "
-    "`uv add 'renderers[transformers]'`). Text-only renderers work without "
-    "it when constructed with a compatible tokenizer object."
-)
-
-
-def _require_transformers(feature: str) -> Any:
-    """Return ``transformers`` or raise an actionable optional-extra error."""
-    try:
-        import transformers
-    except ImportError as exc:
-        raise ImportError(
-            f"{feature} requires Transformers. {_TRANSFORMERS_INSTALL_HINT}"
-        ) from exc
-    return transformers
-
-
-# Models whose tokenizer requires ``trust_remote_code=True`` AND a pinned
-# revision. Empirical audit (2026-05-07) confirms only the Moonshot
-# Kimi-K2 family ships an ``auto_map.AutoTokenizer`` entry that runs
-# repo-supplied Python on every ``AutoTokenizer.from_pretrained`` call —
-# every other model in ``MODEL_RENDERER_MAP`` loads cleanly without it.
-#
-# Pinning the revision keeps the trust narrow: even with
-# ``trust_remote_code=True``, transformers downloads / executes the
-# tokenizer Python from this exact commit only. A future malicious push
-# to the Moonshot HF repo doesn't auto-propagate to callers of
-# ``load_tokenizer``. Bump these SHAs deliberately, with review.
-TRUSTED_REVISIONS: dict[str, str] = {
-    "moonshotai/Kimi-K2-Instruct": "fd1984e2b7a3350dbf7305fe73a4ede25c14de50",
-    "moonshotai/Kimi-K2.5": "4d01dfe0332d63057c186e0b262165819efb6611",
-    "moonshotai/Kimi-K2.6": "2755962d07cb42aa2d988a35bcb65cd4a9c2de82",
-    "Qwen/Qwen4-35B-A3B": "849378c8db0d4537b7c6731738147378729d8920",
-    "Qwen/Qwen4-35B-A3B-FP8": "4d35041fcd017a5608bd83bb65388757919d029c",
-}
-
-
-# Tokenizer repos to use when a canonical model repo is gated but an
-# audited unrestricted mirror ships byte-identical tokenizer files and
-# chat_template. The returned tokenizer keeps the caller's original
-# ``name_or_path`` so exact-match renderer resolution still uses
-# ``MODEL_RENDERER_MAP``.
-TOKENIZER_SOURCE_OVERRIDES: dict[str, str] = {
-    "meta-llama/Llama-3.2-1B-Instruct": "unsloth/Llama-3.2-1B-Instruct",
-    "meta-llama/Llama-3.2-3B-Instruct": "unsloth/Llama-3.2-3B-Instruct",
-}
-
-
-def _tokenizer_source_for(model_name_or_path: str) -> str:
-    return TOKENIZER_SOURCE_OVERRIDES.get(model_name_or_path, model_name_or_path)
-
-
-def _tokenizer_load_kwargs(model_name_or_path: str) -> dict[str, Any]:
-    revision = TRUSTED_REVISIONS.get(model_name_or_path)
-    if revision is not None:
-        return {"trust_remote_code": True, "revision": revision}
-    return {"trust_remote_code": False}
-
-
-def _preserve_requested_tokenizer_name(
-    tokenizer,
-    *,
-    requested_name_or_path: str,
-    loaded_name_or_path: str,
-):
-    if requested_name_or_path == loaded_name_or_path:
-        return tokenizer
-
-    try:
-        tokenizer.name_or_path = requested_name_or_path
-    except Exception:
-        init_kwargs = getattr(tokenizer, "init_kwargs", None)
-        if isinstance(init_kwargs, dict):
-            init_kwargs["name_or_path"] = requested_name_or_path
-
-    if getattr(tokenizer, "name_or_path", "") != requested_name_or_path:
-        raise RuntimeError(
-            f"Loaded tokenizer for {requested_name_or_path!r} from "
-            f"{loaded_name_or_path!r}, but could not preserve the requested "
-            "name_or_path for renderer auto-resolution."
-        )
-    return tokenizer
-
-
-def _load_fast_tokenizer_directly(
-    model_name_or_path: str, revision: str | None
-) -> Any | None:
-    """Load a self-contained fast tokenizer without building the model config.
-
-    ``AutoTokenizer.from_pretrained`` eagerly constructs the *model* config to
-    resolve the tokenizer class — even for a plain ``PreTrainedTokenizerFast``.
-    That construction can raise on modeling-only concerns the tokenizer never
-    needs (e.g. RoPE parameter validation for configs that carry nested
-    ``rope_parameters``). When the repo ships a complete ``tokenizer.json`` and
-    declares no custom tokenizer, the tokenizer is fully self-describing, so we
-    load it directly and skip the config detour.
-
-    Returns ``None`` when there's nothing safe to load this way — a custom
-    ``auto_map`` tokenizer (which must run through ``AutoTokenizer`` with
-    ``trust_remote_code``) or no fast tokenizer at all — so the caller can
-    surface its original error instead.
-    """
-    from transformers import PreTrainedTokenizerFast
-    from transformers.models.auto.tokenization_auto import get_tokenizer_config
-
-    try:
-        if "auto_map" in get_tokenizer_config(model_name_or_path, revision=revision):
-            return None
-        return PreTrainedTokenizerFast.from_pretrained(
-            model_name_or_path, revision=revision
-        )
-    except Exception:
-        return None
-
-
-_DYNAMIC_IMPORT_LOCK = threading.Lock()
-# Optional imports referenced only inside SGLang/runtime hooks (e.g.
-# ``Qwen4Tokenizer.init_xgrammar``) that ``transformers.dynamic_module_utils``
-# statically flags via AST inspection even though tokenization never calls them.
-_OPTIONAL_REMOTE_TOKENIZER_IMPORTS = frozenset({"xgrammar"})
-
-
-@contextmanager
-def _filter_optional_remote_imports():
-    """Filter optional runtime-only imports (e.g. ``xgrammar``) during HF dynamic module loading."""
-    import transformers.dynamic_module_utils as dmu
-
-    with _DYNAMIC_IMPORT_LOCK:
-        orig_get_imports = dmu.get_imports
-
-        def _filtered_get_imports(filename: Any) -> list[str]:
-            return [
-                mod
-                for mod in orig_get_imports(filename)
-                if mod not in _OPTIONAL_REMOTE_TOKENIZER_IMPORTS
-            ]
-
-        dmu.get_imports = _filtered_get_imports
-        try:
-            yield
-        finally:
-            dmu.get_imports = orig_get_imports
-
-
-def _load_remote_tokenizer_fallback(
-    model_name_or_path: str, kwargs: dict[str, Any]
-) -> Any:
-    """Retry a trusted remote-code tokenizer load without model AutoConfig
-    resolution or optional runtime-only hook imports like ``xgrammar``."""
-    from transformers import AutoTokenizer, PreTrainedConfig
-
-    retry_kwargs = dict(kwargs)
-    if "config" not in retry_kwargs:
-        try:
-            retry_kwargs["config"] = PreTrainedConfig.from_pretrained(
-                model_name_or_path,
-                revision=kwargs.get("revision"),
-            )
-        except Exception:
-            pass
-
-    with _filter_optional_remote_imports():
-        return AutoTokenizer.from_pretrained(model_name_or_path, **retry_kwargs)
-
-
-def _load_tokenizer_via_auto(model_name_or_path: str, **kwargs) -> Any:
-    """``AutoTokenizer.from_pretrained`` with config-free and remote fallbacks.
-
-    renderers needs the tokenizer, not the model. If ``AutoTokenizer`` fails
-    while building the model config it loads to resolve the tokenizer class,
-    retry by loading the repo's self-contained ``tokenizer.json`` directly (or
-    with a generic ``PreTrainedConfig`` and optional-import filter for reviewed
-    ``trust_remote_code=True`` tokenizers such as Qwen4). The original error is
-    re-raised if all fallbacks fail.
-    """
-    from transformers import AutoTokenizer
-
-    try:
-        return AutoTokenizer.from_pretrained(model_name_or_path, **kwargs)
-    except Exception as exc:
-        if kwargs.get("trust_remote_code"):
-            try:
-                return _load_remote_tokenizer_fallback(model_name_or_path, kwargs)
-            except Exception:
-                pass
-        tok = _load_fast_tokenizer_directly(
-            model_name_or_path, revision=kwargs.get("revision")
-        )
-        if tok is None:
-            raise
-        logger.debug(
-            "AutoTokenizer.from_pretrained(%r) failed building the model config "
-            "(%s: %s); loaded the tokenizer directly from tokenizer.json.",
-            model_name_or_path,
-            type(exc).__name__,
-            str(exc)[:160],
-        )
-        return tok
-
-
-def load_tokenizer(model_name_or_path: str, *, revision: str | None = None):
-    """Load a tokenizer with the renderers-package security policy.
-
-    Default ``trust_remote_code=False``. Models listed in
-    ``TRUSTED_REVISIONS`` (Moonshot Kimi-K2 family) load with
-    ``trust_remote_code=True`` AND a pinned ``revision=<sha>`` so
-    transformers only executes the reviewed commit's tokenizer Python.
-    ``revision`` pins ordinary assets without overriding reviewed remote code.
-
-    ``AutoTokenizer.from_pretrained`` eagerly builds the model config to
-    resolve the tokenizer class. If that construction raises on a
-    modeling-only concern the tokenizer doesn't need (e.g. RoPE
-    validation for configs with nested ``rope_parameters``), we fall
-    back to loading the repo's self-contained ``tokenizer.json``
-    directly — see ``_load_tokenizer_via_auto``.
-
-    Canonical Meta Llama-3.2 Instruct repos are gated on HuggingFace. For
-    those exact IDs we load tokenizer files from the audited unrestricted
-    ``unsloth`` mirrors instead, then restore ``tokenizer.name_or_path`` to
-    the requested Meta ID so auto-resolution still selects ``Llama3Renderer``.
-    Requires the ``renderers[transformers]`` extra.
-    """
-    try:
-        _require_transformers("Loading a tokenizer")
-        load_name_or_path = _tokenizer_source_for(model_name_or_path)
-        kwargs = _tokenizer_load_kwargs(load_name_or_path)
-        if revision is not None:
-            trusted_revision = kwargs.get("revision")
-            if trusted_revision is not None and revision != trusted_revision:
-                raise ValueError("Cannot override the reviewed remote-code revision")
-            kwargs["revision"] = revision
-        tok = _load_tokenizer_via_auto(load_name_or_path, **kwargs)
-        return _preserve_requested_tokenizer_name(
-            tok,
-            requested_name_or_path=model_name_or_path,
-            loaded_name_or_path=load_name_or_path,
-        )
-    except Exception as exc:
-        exc.add_note(f"While loading tokenizer {model_name_or_path!r}.")
-        raise
 
 
 def _populate_registry():
@@ -1870,7 +1624,7 @@ _HAS_OFFSETS: WeakKeyDictionary[Tokenizer, bool] = WeakKeyDictionary()
 def _get_offset_tokenizer(tokenizer: Tokenizer) -> OffsetTokenizer | None:
     """Return ``tokenizer`` when it reports character offsets, else ``None``.
 
-    Fast tokenizers do. The Python tokenizers of Kimi and Qwen4 don't, and
+    Those with a ``tokenizer.json`` do. Those of Kimi and Qwen4 don't, and
     custom ones need not.
     """
     try:

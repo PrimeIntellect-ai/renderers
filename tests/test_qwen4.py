@@ -8,7 +8,6 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from renderers import Qwen4RendererConfig, RendererConfig, create_renderer
-from renderers.base import TRUSTED_REVISIONS
 from renderers.base import ToolCallParseStatus as Status
 from tests.model_assets import load_test_tokenizer, parse_text
 
@@ -25,7 +24,6 @@ def renderer():
 
 
 def test_defaults(renderer):
-    assert {MODEL, f"{MODEL}-FP8"} <= TRUSTED_REVISIONS.keys()
     assert renderer.config.effective_reasoning_effort == "high"
     assert renderer.config.preserve_thinking is True
     assert renderer.effective_thinking_retention == "all"

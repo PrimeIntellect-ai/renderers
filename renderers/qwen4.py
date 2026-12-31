@@ -5,9 +5,8 @@ while also tracking per-token message attribution, sampled masks, and multimodal
 placeholders.
 
 Key protocol properties:
-- Segment-level anti-injection encoding: protocol scaffolding is tokenized with
-  ``allow_special=True`` while message/tool data is tokenized with
-  ``allow_special=False`` via ``tokenizer.tokenize_segment(...)``.
+- Segment-level anti-injection encoding: a special token in message or tool data
+  is ordinary text. Only the protocol scaffolding has special tokens.
 - Dedicated leading system turn ``Reasoning effort is set to {effort}.``
   (with ``xhigh``, ``high`` [default], ``low``, ``off``; tools attach here).
   Caller ``system`` and ``developer`` messages render as separate ``system`` turns.
@@ -300,19 +299,21 @@ class Qwen4Renderer(TokenRenderer):
         """Encode protocol scaffolding with special tokens recognized."""
         if not text:
             return []
-        tokenize_segment = getattr(self._tokenizer, "tokenize_segment", None)
-        if callable(tokenize_segment):
-            return list(tokenize_segment(text, allow_special=True))
         return list(self._tokenizer.encode(text, add_special_tokens=False))
 
     def _encode_data(self, text: str) -> list[int]:
         """Encode message/tool data with special tokens disallowed (anti-injection)."""
         if not text:
             return []
+        # The checkpoint's own tokenizer class ignores ``split_special_tokens``.
         tokenize_segment = getattr(self._tokenizer, "tokenize_segment", None)
         if callable(tokenize_segment):
             return list(tokenize_segment(text, allow_special=False))
-        return list(self._tokenizer.encode(text, add_special_tokens=False))
+        return list(
+            self._tokenizer.encode(
+                text, add_special_tokens=False, split_special_tokens=True
+            )
+        )
 
     def _emit_image(
         self,

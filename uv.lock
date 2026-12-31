@@ -1161,22 +1161,16 @@ wheels = [
 name = "renderers"
 source = { editable = "." }
 dependencies = [
-    { name = "jinja2" },
+    { name = "huggingface-hub" },
     { name = "openai-harmony" },
     { name = "prime-pydantic-config" },
     { name = "tiktoken" },
-]
-
-[package.optional-dependencies]
-multimodal = [
-    { name = "transformers" },
-]
-transformers = [
-    { name = "transformers" },
+    { name = "tokenizers" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "jinja2" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-xdist" },
@@ -1188,17 +1182,16 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "jinja2" },
+    { name = "huggingface-hub" },
     { name = "openai-harmony", specifier = ">=0.0.4" },
     { name = "prime-pydantic-config", specifier = ">=0.3.0.dev83" },
     { name = "tiktoken" },
-    { name = "transformers", marker = "extra == 'multimodal'", specifier = ">=5.22.2" },
-    { name = "transformers", marker = "extra == 'transformers'", specifier = ">=5.22.2" },
+    { name = "tokenizers", specifier = ">=0.22,<1" },
 ]
-provides-extras = ["multimodal", "transformers"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "jinja2" },
     { name = "pre-commit" },
     { name = "pytest", specifier = ">=7.0.0" },
     { name = "pytest-xdist", specifier = ">=3.6.0" },

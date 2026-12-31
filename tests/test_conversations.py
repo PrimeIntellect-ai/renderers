@@ -21,7 +21,7 @@ from renderers.base import (
     extract_message_tool_names,
 )
 from tests.conversations import CONVERSATIONS, user, without_reasoning
-from tests.model_assets import load_test_tokenizer
+from tests.model_assets import load_test_tokenizer, official_tokenizer
 from tests.models import MODELS, Model, option_combinations
 from tests.reference import render_reference
 
@@ -370,5 +370,6 @@ def test_same_files(model, name):
     a, b = load_test_tokenizer(model.name), load_test_tokenizer(name)
     text = json.dumps(CONVERSATIONS, ensure_ascii=False)
     assert a.chat_template == b.chat_template
-    assert a.get_vocab() == b.get_vocab()
     assert a.encode(text) == b.encode(text)
+    a, b = official_tokenizer(model.name), official_tokenizer(name)
+    assert a.get_vocab() == b.get_vocab()

@@ -78,13 +78,8 @@ _TOOLS_INSTRUCTIONS = (
 #   * Small sizes (0.8B / 2B) flip it — default ``false``, emitting the
 #     empty ``<think>\n\n</think>\n\n`` block.
 #
-# These are hard-coded (keyed by ``tokenizer.name_or_path``) rather than
-# probed from the live ``chat_template``: probing meant calling
-# ``apply_chat_template`` at construction, which pulls ``transformers`` onto
-# the hot path and breaks bring-your-own-tokenizer use. The values are the
-# ground truth pinned by ``tests/test_qwen35_size_coverage.py`` — both the
-# polarity assertions and byte-parity against each size's own
-# ``apply_chat_template``.
+# These are keyed by ``tokenizer.name_or_path``, because a tokenizer need not have a
+# chat template. ``tests/test_conversations.py`` compares them with the templates.
 _ENABLE_THINKING_DEFAULTS: dict[str, bool] = {
     "Qwen/Qwen3.5-0.8B": False,
     "Qwen/Qwen3.5-2B": False,

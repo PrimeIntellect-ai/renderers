@@ -51,8 +51,8 @@ class ImagePart(TypedDict, total=False):
     """An image attached to a message.
 
     Renderers don't open it, so any source works for them: a PIL image, a
-    path, a URL, or OpenAI's ``image_url`` part. ``renderers.client.generate``
-    needs a URL, which can be a ``data:`` URL.
+    path, a URL, or OpenAI's ``image_url`` part. vLLM needs a URL, which can
+    be a ``data:`` URL.
     """
 
     type: Literal["image", "image_url"]

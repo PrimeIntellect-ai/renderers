@@ -79,7 +79,7 @@ A tool call that the model wrote incorrectly is still listed in `tool_calls`. On
 
 - [Rollouts](docs/rollouts.md): the rules for parsing and for extending a conversation
 - [Examples](examples/README.md): complete loops for vLLM, SGLang, Transformers and Tinker
-- `renderers.client.generate` does one turn against a vLLM server, from messages to the parsed response
+- [verifiers](https://github.com/PrimeIntellect-ai/verifiers) has the client that does this for RL against a vLLM server: `TrainClient`
 
 ## Training data
 

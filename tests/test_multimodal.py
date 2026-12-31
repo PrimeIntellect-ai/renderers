@@ -7,10 +7,8 @@ number of tokens there.
 
 from __future__ import annotations
 
-import asyncio
 import re
 
-import httpx
 import pytest
 from jinja2 import TemplateError
 
@@ -21,7 +19,6 @@ from renderers.base import (
     build_trajectory_step,
     is_multimodal,
 )
-from renderers.client import generate
 from renderers.configs import _config_class_for
 from renderers.media import media_kind
 from tests.model_assets import load_test_tokenizer, official_tokenizer
@@ -274,24 +271,8 @@ def test_qwen4_lists_audio_and_video(model):
     assert tokenizer.decode(rendered.token_ids) == template
 
 
-class _FakeEngine:
-    """Keeps the request and answers without any tokens."""
-
-    base_url = "http://localhost/v1/"
-
-    async def post(self, path, *, cast_to, body, options=None):
-        self.body = body
-        response = {
-            "prompt_token_ids": body["token_ids"],
-            "mm_placeholders": {"image": []},
-            "choices": [{"token_ids": [], "logprobs": {"content": []}}],
-        }
-        return httpx.Response(200, json=response)
-
-
-@pytest.mark.parametrize("prebuilt", [False, True])
 @pytest.mark.parametrize("model", IMAGE_MODELS)
-def test_generate_sends_images_in_prompt_order(model, prebuilt):
+def test_images_are_listed_in_prompt_order(model):
     """Some templates put tool results in the order of the calls."""
     results = [
         _result("f", i, _text(f"result {i}"), _image(model, f"image-{i}"))
@@ -303,21 +284,8 @@ def test_generate_sends_images_in_prompt_order(model, prebuilt):
     text = load_test_tokenizer(model).decode(rendered.token_ids)
     order = sorted((0, 1), key=lambda i: text.index(f"result {i}"))
 
-    engine = _FakeEngine()
-    request = generate(
-        client=engine,
-        renderer=renderer,
-        messages=messages,
-        model=model,
-        prompt_ids=rendered.token_ids if prebuilt else None,
-        max_prompt_len=10_000,
-    )
-    asyncio.run(request)
-    assert engine.body["token_ids"] == rendered.token_ids
-    assert engine.body["content_parts"] == [
-        {"type": "image_url", "url": f"https://example.invalid/image-{i}.png"}
-        for i in order
-    ]
+    images = [_image(model, f"image-{i}") for i in order]
+    assert [media.part for media in rendered.media] == images
 
 
 @pytest.mark.parametrize("model", ["Qwen/Qwen3.5-0.8B"])
@@ -379,9 +347,7 @@ def test_unset_keys_mean_nothing(model):
 @pytest.mark.parametrize(
     "model", ["zai-org/GLM-5.3-Flash", "meta-models/Muse-Glimmer-30B"]
 )
-@pytest.mark.parametrize("prebuilt", [False, True])
-def test_other_media_are_refused(model, prebuilt):
-    """Also if the prompt exists already, and before anything is sent."""
+def test_other_media_are_refused(model):
     renderer = _renderer(model)
     messages = (
         [_user(VIDEO)],
@@ -389,15 +355,8 @@ def test_other_media_are_refused(model, prebuilt):
         [_user(_text("Hi")), _answer(_image(model))],
     )
     for chat in messages:
-        request = generate(
-            client=None,
-            renderer=renderer,
-            messages=chat,
-            model=model,
-            prompt_ids=[1, 2] if prebuilt else None,
-        )
         with pytest.raises(NotImplementedError, match="does not support"):
-            asyncio.run(request)
+            renderer.render(chat, add_generation_prompt=True)
     for part in (VIDEO, AUDIO):
         with pytest.raises(NotImplementedError, match="does not support"):
             renderer.bridge_to_next_turn([1], [2], [_user(part)])

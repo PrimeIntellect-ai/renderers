@@ -58,8 +58,10 @@ def test_missing_content_is_null_content(renderer):
     messages = [user("Go."), {"role": "assistant", "content": None}, result(0, "")]
     messages[1]["tool_calls"] = [call(0, city="Paris")]
     expected = renderer.render(messages, tools=TOOLS)
+    expected_order = render_order(renderer, messages)
     del messages[1]["content"]
     assert renderer.render(messages, tools=TOOLS) == expected
+    assert render_order(renderer, messages) == expected_order
 
 
 def test_training_sample(renderer):

@@ -43,6 +43,30 @@ jobs:
       - run: uv sync --locked
       - run: uv run --no-sync pytest tests/ -m "not model"
 
+  # What users get: no dev dependencies, and the newest versions that we allow.
+  install:
+    name: Clean install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v7
+      - name: Load one tokenizer of each kind
+        run: |
+          uv run --isolated --no-project --with . python - <<'EOF'
+          from importlib.util import find_spec
+
+          from renderers import create_renderer
+          from renderers.base import load_tokenizer
+
+          assert find_spec("transformers") is None
+          for model in ("Qwen/Qwen3-0.6B", "moonshotai/Kimi-K2.5"):
+              renderer = create_renderer(load_tokenizer(model))
+              assert renderer.render_ids([{"role": "user", "content": "Hi"}])
+          EOF
+
   # A pull request only runs the tests of the renderers that it can affect.
   model:
     name: Models

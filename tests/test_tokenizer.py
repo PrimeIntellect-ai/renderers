@@ -5,7 +5,9 @@ import subprocess
 import sys
 from unittest.mock import patch
 
+import huggingface_hub
 import pytest
+from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
@@ -165,3 +167,40 @@ def test_llama_loads_from_a_mirror(folder):
     download.assert_called_with("unsloth/Llama-3.2-1B-Instruct", "abc")
     # The renderer is chosen by the name.
     assert tokenizer.name_or_path == "meta-llama/Llama-3.2-1B-Instruct"
+
+
+@pytest.fixture
+def hub(folder, monkeypatch):
+    """A repository on the Hub. An exception in place of a file is raised."""
+    files = dict.fromkeys(["tokenizer_config.json", "tokenizer.json"])
+
+    def download(repo, file, *, revision):
+        if error := files.get(file, EntryNotFoundError("404")):
+            raise error
+        return str(folder / file)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
+    return files
+
+
+def test_a_repository_need_not_have_every_file(hub):
+    assert load_tokenizer("org/model").chat_template is None
+
+
+@pytest.mark.parametrize("file", ["tokenizer.json", "chat_template.jinja"])
+def test_a_failed_download_is_not_a_missing_file(hub, folder, file):
+    hub[file] = LocalEntryNotFoundError("no connection")
+    (folder / file).unlink(missing_ok=True)
+    with pytest.raises(LocalEntryNotFoundError, match="no connection"):
+        load_tokenizer("org/model")
+
+
+def test_offline_with_only_some_files_in_the_cache(hub, folder, monkeypatch):
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
+    hub["chat_template.jinja"] = LocalEntryNotFoundError("offline")
+    assert load_tokenizer("org/model").chat_template is None
+    hub["tokenizer.json"] = LocalEntryNotFoundError("offline")
+    (folder / "tokenizer.json").unlink()
+    with pytest.raises(LocalEntryNotFoundError, match="offline"):
+        load_tokenizer("org/model")

@@ -256,17 +256,31 @@ _TIKTOKEN = {"TikTokenTokenizer": KimiTokenizer, "Qwen4Tokenizer": Qwen4Tokenize
 
 def _download(repo: str, revision: str | None) -> Path:
     """The folder with the files of a repository, which stay in the cache."""
-    from huggingface_hub import hf_hub_download
-    from huggingface_hub.errors import EntryNotFoundError
+    from huggingface_hub import (
+        _CACHED_NO_EXIST,
+        constants,
+        hf_hub_download,
+        try_to_load_from_cache,
+    )
+    from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
     path = Path(hf_hub_download(repo, "tokenizer_config.json", revision=revision))
-    commit = path.parent.name
+    folder, commit = path.parent, path.parent.name
+    unknown = None
     for file in ("tokenizer.json", "tiktoken.model", "chat_template.jinja"):
+        if try_to_load_from_cache(repo, file, revision=commit) is _CACHED_NO_EXIST:
+            continue
         try:
             hf_hub_download(repo, file, revision=commit)
+        except LocalEntryNotFoundError as error:
+            unknown = error  # the Hub didn't answer
         except EntryNotFoundError:
             pass  # no repository has them all
-    return path.parent
+    # Offline, a file that isn't in the cache counts as missing, unless we need it.
+    loads = (folder / "tokenizer.json").exists() or (folder / "tiktoken.model").exists()
+    if unknown is not None and not (constants.HF_HUB_OFFLINE and loads):
+        raise unknown
+    return folder
 
 
 def load_tokenizer(

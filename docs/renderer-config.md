@@ -58,6 +58,7 @@ the template fields with the chat template.
 | DeepSeek V3 | `DeepSeekV3RendererConfig` | - | - |
 | DeepSeek R1 / R1-0528 | `DeepSeekR1RendererConfig` / `DeepSeekR10528RendererConfig` | - | - |
 | DeepSeek V4 Flash 0731 / V4.1 Flash | `DeepSeekV4RendererConfig` / `DeepSeekV41RendererConfig` | `enable_thinking`, `drop_thinking`, `reasoning_effort` | - |
+| Amazon Ergo | `ErgoRendererConfig` | `enable_thinking` | - |
 | INTELLECT-4 | `Intellect4RendererConfig` | `depth` | - |
 
 Configs are frozen value objects. To override a field, construct a new instance

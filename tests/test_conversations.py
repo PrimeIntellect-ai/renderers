@@ -28,7 +28,7 @@ from tests.reference import render_reference
 pytestmark = pytest.mark.model
 
 REFUSED = ValueError, NotImplementedError
-THINKING_IS_OFF = re.compile(r"(</think>|</think:opensource>|<channel\|>)\s*$")
+THINKING_IS_OFF = re.compile(r"(</think>|</think:opensource>|<channel\|>|<ctrl2>)\s*$")
 # With these options, content is text that the model wrote earlier, markup included.
 RAW = {"render_assistant_messages_raw", "raw_last_assistant", "fallback_strategy"}
 

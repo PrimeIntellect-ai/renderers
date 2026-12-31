@@ -7,6 +7,8 @@ from renderers import create_renderer
 from renderers.base import ParsedResponse, load_tokenizer
 
 MODEL_REVISIONS = {
+    "Amazon-FMR/Ergo": "6c3135eb42c8ef2ae46eb693e1a503f57432ff26",
+    "Amazon-FMR/Ergo-bf16": "173c7520f36aca27fd694aeb5835c42b1a182827",
     "MiniMaxAI/MiniMax-M2": "2a6104622dd83ee7e424e7d218736021a56745bd",
     "MiniMaxAI/MiniMax-M2.1": "369ab97103ad5fa93f79081d1733529520d408fa",
     "MiniMaxAI/MiniMax-M2.5": "2515a3ea0afec1dd22d0c7794b3a91557804d195",
@@ -57,6 +59,7 @@ MODEL_REVISIONS = {
     "google/gemma-4-31B-it": "842da3794eaa0b77d5f08bae87a17459d91ff475",
     "google/gemma-4-E2B-it": "3e22461f65e89153144f8adb70e3b8c2cc9845a7",
     "google/gemma-4-E4B-it": "ee0ef6023621cff504d758262d4e04895a5af4a2",
+    "inference-optimization/Ergo-9B-A7B-small": "f79e8069dccb2718565ec42b4f3f91214c75bb68",
     "meta-llama/Llama-3.2-1B-Instruct": "5a8abab4a5d6f164389b1079fb721cfab8d7126c",
     "meta-llama/Llama-3.2-3B-Instruct": "006f5dcd1393c3add266de40994ba96225e9689d",
     "meta-models/Muse-Glimmer-30B": "1b461a261934254dc8f8a1cdce71687c72498b50",

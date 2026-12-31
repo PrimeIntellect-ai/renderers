@@ -16,7 +16,7 @@ pytestmark = pytest.mark.model
 _MODELS = {model.renderer: model for model in reversed(MODELS)}
 
 _GLM = {"glm-4.5", "glm-5", "glm-5.1", "glm-5.3", "glm-5.3-flash"}
-_REOPENING_TAGS = _GLM | {"deepseek-v4", "deepseek-v4.1"}
+_REOPENING_TAGS = _GLM | {"deepseek-v4", "deepseek-v4.1", "ergo"}
 # Think tags are ordinary content for these.
 _NO_REASONING = {"llama-3", "qwen3-instruct-2507"}
 # Inkling 2 declines a truncated turn, as Thinking Machines' own renderer does.
@@ -82,6 +82,12 @@ def _thinking_stream(name, tok, renderer):
             _encode(tok, "unfinished reasoning"),
             [renderer._think_end, *_encode(tok, "Answer")],
         )
+    if name == "ergo":
+        return (
+            prompt,
+            _encode(tok, "unfinished reasoning"),
+            [renderer._ctrl2, *_encode(tok, "Answer")],
+        )
     if name == "muse-glimmer":
         # The generation prompt is ``<|start|>assistant``; the model samples
         # its recipient, ``to=self`` for reasoning and ``to=user`` to answer.
@@ -134,6 +140,7 @@ def test_every_reasoning_bridge_preserves_prefix_or_refuses_sampled_stop(model):
         "gemma4": lambda: [renderer._channel_end],
         "inkling": lambda: [renderer._end_message],
         "hy3": lambda: [renderer._think_end],
+        "ergo": lambda: [renderer._ctrl2],
         "muse-glimmer": lambda: [renderer._eom],
     }.get(name, lambda: _encode(tok, "</think>"))()
     assert bridge.token_ids[prefix_len : prefix_len + len(close_ids)] == close_ids
@@ -225,6 +232,7 @@ _STRICT_TOOL_OPENERS = {
     "deepseek-r1",
     "deepseek-r1-0528",
     "deepseek-v3",
+    "ergo",
     "gpt-oss",
     "hy3",
     "laguna-m.1",
@@ -438,6 +446,7 @@ def test_reasoning_markers_override_generation_mode(
             "<|end_message|><|message_model|><|content_text|>",
         ),
         "hy3": ("<think:opensource>", "</think:opensource>"),
+        "ergo": ("<ctrl1>", "<ctrl2>"),
         "muse-glimmer": (
             "<|start|>assistant to=self<|message|>",
             "<|eom|><|start|>assistant to=user<|message|>",
@@ -481,11 +490,10 @@ def test_reasoning_markers_override_generation_mode(
 def test_late_think_markers_stay_content(model, closed):
     name = model.renderer
     tok, renderer = _renderer(name)
-    opening, ending = (
-        ("<think:opensource>", "</think:opensource>")
-        if name == "hy3"
-        else ("<think>", "</think>")
-    )
+    opening, ending = {
+        "hy3": ("<think:opensource>", "</think:opensource>"),
+        "ergo": ("<ctrl1>", "<ctrl2>"),
+    }.get(name, ("<think>", "</think>"))
     literal = "Before" + opening + "literal" + (ending + "After" if closed else "")
     parsed = renderer.parse_response(_encode(tok, literal), prompt_ids=[])
     assert parsed.content == literal

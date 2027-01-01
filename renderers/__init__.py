@@ -88,6 +88,26 @@ from renderers.configs import (
 )
 from renderers.custom import custom_renderer_config, load_custom_renderer, load_target
 
+
+class OverlongPromptError(Exception):
+    """Deprecated compatibility export for verifiers through 0.5.2.
+
+    Older versions import this name even when they only start a tool server.
+    The generate client and its exceptions now live in verifiers.v1.clients.generate.
+    """
+
+    def __init__(self, *, prompt_len: int, max_prompt_len: int) -> None:
+        self.prompt_len = prompt_len
+        self.max_prompt_len = max_prompt_len
+        super().__init__(
+            f"Prompt length ({prompt_len}) exceeds maximum context length ({max_prompt_len})."
+        )
+
+
+class MalformedGenerateResponseError(ValueError):
+    """Deprecated compatibility export for callers of the former generate client."""
+
+
 # Concrete renderer classes are lazy-loaded so that consumers needing only the
 # config layer (``RendererConfig`` discriminated union) don't import every
 # renderer module. ``__getattr__`` (PEP 562) resolves the names on first
@@ -206,6 +226,7 @@ __all__ = [
     "Llama3Renderer",
     "Llama3RendererConfig",
     "MULTIMODAL_MODELS",
+    "MalformedGenerateResponseError",
     "Message",
     "MiniMaxM2Renderer",
     "MiniMaxM2RendererConfig",
@@ -219,6 +240,7 @@ __all__ = [
     "Nemotron3UltraRenderer",
     "Nemotron3UltraRendererConfig",
     "OffsetTokenizer",
+    "OverlongPromptError",
     "ParsedResponse",
     "ParsedToolCall",
     "PrimeQwen3Renderer",
